@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Use the same per-site limits as the post-light-scan exploration.
+set -euo pipefail
+here=$(dirname -- "$(realpath -- "$0")")
+if (( $# == 0 )) || [[ $1 == --help || $1 == -h ]]; then
+    cat <<'HELP'
+Usage: wayback-machine-download-explore DOMAIN... [downloader options]
+
+Save HOST/TIMESTAMP/PATH and HOST/meta.json under the current directory.
+Crawl 2007-2013 near 2011-02-03, following links two levels deep and
+checking up to 150 CDX entries. Resume existing sites on subsequent runs.
+Per site: 60 files, 18 pages, 100 requests, 24 MiB total, 8 MiB per file.
+Use --plan for a preview. Options such as --max-files and --tor override
+or supplement the defaults. Run wayback-machine-download --help for all options.
+HELP
+    if (( $# == 0 )); then exit 2; fi
+    exit 0
+fi
+exec "$here/../bin/wayback-machine-download" \
+    --mode crawl --from 2007 --to 2013 --timestamp 20110203000000 \
+    --max-files 60 --max-pages 18 --max-requests 100 \
+    --max-bytes 25165824 --max-file-bytes 8388608 \
+    --depth 2 --index-limit 150 --no-skip-existing --no-retry-failed --passes 1 "$@"
