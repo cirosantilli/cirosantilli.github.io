@@ -1,12 +1,8 @@
--- Convert a huge set to a Finset to illustrate that Finset is not actually naively reaslized at runtime.
-
 import Mathlib.Data.Set.Finite.Basic
 import Mathlib.Data.Finset.Range
 import Mathlib.Data.Nat.Basic
 
-noncomputable section
-
-def bound : ℕ := (10 : ℕ) ^ ( 1000000000 ^ 100000000 )
+def bound : ℕ := (10 : ℕ) ^ ( 1000000000 ^ 100000000 ^ 1000000000 )
 
 def evensBelow : Set ℕ := {n | n < bound ∧ n % 2 = 0}
 
@@ -21,5 +17,5 @@ lemma evensBelow_finite : (evensBelow).Finite := by
   simpa using (Finset.mem_range.mpr hn.1)
 
 -- Convert Set → Finset using the finiteness proof
-def evensBelow_finset : Finset ℕ :=
+noncomputable def evensBelow_finset : Finset ℕ :=
   (evensBelow_finite).toFinset
