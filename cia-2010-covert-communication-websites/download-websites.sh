@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# For bounded downloads from a full domain/DNS list, including Tor support,
+# use the adjacent download-websites.py instead (see --help).
 set -eux
 jq -r '.[].archive' < ../../media/cia-2010-covert-communication-websites/hits.json |
   grep web.archive.org |
