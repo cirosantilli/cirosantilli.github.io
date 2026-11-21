@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
+set -o pipefail
 script_dir=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
 jq -s \
-  'add|unique_by(.host)|sort_by(if has("ip") then .ip|split(".")|map(tonumber) else null end, .host)' \
+  '(.[1] | INDEX(.host)) as $table
+   | add | unique_by(.host)
+   | map($table[.host] as $row
+         | if $row.commsType then .commsType = $row.commsType
+           elif $row then del(.commsType)
+           else . end)
+   | sort_by(if has("ip") then .ip|sub("\\s+$"; "")|split(".")|map(tonumber) else null end, .host)' \
   "$script_dir/../../media/cia-2010-covert-communication-websites/hits.json" \
   <( "$script_dir/bigb-to-json" cia-2010-covert-communication-websites.bigb  ) |
   sed 's/^  //'

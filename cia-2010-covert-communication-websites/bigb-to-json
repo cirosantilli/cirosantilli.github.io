@@ -18,12 +18,21 @@ BEGIN { printf("[\n") }
   getline
   getline
   gsub(/^\| ?/, "");
+  comms_type = "";
+  if (match($0, /^<[^>]+> \(/)) {
+    comms_type = tolower(substr($0, 2, RLENGTH - 4));
+    gsub(/[ .]+/, "-", comms_type);
+    $0 = substr($0, RLENGTH + 1);
+    sub(/\)$/, "");
+  }
   gsub(/\[.*\]$/, "");
   if ($0) {
-    printf(",\n  \"comms\": \"%s\"\n", $0);
-  } else {
-    printf("\n");
+    printf(",\n  \"comms\": \"%s\"", $0);
   }
+  if (comms_type) {
+    printf(",\n  \"commsType\": \"%s\"", comms_type);
+  }
+  printf("\n");
   getline
   getline
   printf("},\n");
