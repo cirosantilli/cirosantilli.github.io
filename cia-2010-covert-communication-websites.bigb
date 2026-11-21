@@ -3192,7 +3192,7 @@ Commented edge cases that didn't make the cut can be found mostly under <IP rang
 |
 | <JAR JS content transport> (https://web.archive.org/web/20110201123244/http://indirectfreekick.com/soccer.jar[archive])
 | sports, <football>
-|
+| Has epic cousing domain: https://web.archive.org/web/20110202220124/http://directfreekick.com/[directfreekick.com]
 
 | 74.116.72.233
 | wwiichronicles.net
@@ -3903,7 +3903,7 @@ Commented edge cases that didn't make the cut can be found mostly under <IP rang
 |
 | <JAR JS content transport> (https://web.archive.org/web/20110202220304/http://directfreekick.com/fan.jar[archive])
 | sports, football
-| Manual comparison found a close companion layout at https://web.archive.org/web/20110201123025/http://indirectfreekick.com/[].
+| Has epic cousin domain: https://web.archive.org/web/20110201123025/http://indirectfreekick.com/[].
 
 | 204.176.39.103
 | economicnewsbuzz.com
@@ -5568,7 +5568,7 @@ Commented edge cases that didn't make the cut can be found mostly under <IP rang
 |
 | <JS password-only> (https://web.archive.org/web/20110202203517/http://wahidfutbol.com/wahid.js[archive])
 | football
-| http://cqcounter.com/whois/www/wahidfutbol.com.html[] shows the <Feed2JS> feed.
+| http://cqcounter.com/whois/www/wahidfutbol.com.html[] shows the <Feed2JS> feed with the missing icon.
 
 | 216.104.38.114
 | wildbirds-seasia.com
@@ -9933,7 +9933,9 @@ The login fields are not visible in this type of UI, and require specific sequen
 * click the applet with the mouse to give it focus. Focus seems to be given by default when you open the page on most cases, but can be lost if you click elsewhere.
 * enter one start character stored plaintext in the JAR
 * enter a usually short UI-reveal password. This is stored <hashed> in the JAR for the majority of JARs. But because they are so short <Codex> manged to brute-force guess many of them correctly, we maintain a list at https://github.com/cirosantilli/media/tree/master/cia-2010-covert-communication-websites/jar-activation-sequences.json[jar-activation-sequences.json].
-* one finish character stored plaintext in the JAR
+* the finish key is stored in plaintext in the JAR
+  * for the large majority of examples, you just press it after typing the UI-reveal password
+  * some slideshow JARs however require holding it while typing. E.g. on half-court.net you would need to tap `x`, press down `a` and hold, type `court` while holding `a`, then release `a`.
 The password cannot contain the start of finish characters.
 
 Once the correct sequence is entered, the login UI opens after about 10 seconds on our default reconstruction settings. This slowness is a result of the fact that according to Codex' reverse engineering, the UI open speed is be tied to the speed at which the slideshow switches slides. The server tells the client for how long each slide should show. Therefore this speed can be configured by a server sent parameter, exposed as `--jar-slideshow-interval` on our `reconstruction.py` CLI, but our default felt like a reasonable slideshow update rate.
@@ -10230,7 +10232,7 @@ This type of JS comms uses the exact same encryption algorithm as <JAR password-
 
 \Image[https://raw.githubusercontent.com/cirosantilli/media/master/cia-2010-covert-communication-websites/screenshots/classymotors.net-scroll-down-arrow.jpg]
 {title=2011 <Wayback Machine> archive of https://web.archive.org/web/20110201191814/http://europeannewsflash.com[classymotors.net]}
-{description=The password field is viewble directly on the <Wayback Machine> archive. The field is not present in the HTML but injected into the HTML by the archived JS. The submit button shows as "OK" because of an unarchived image asset.}
+{description=The password field is viewble directly on the <Wayback Machine> archive. The field is not present in the HTML but injected into the HTML by the archived JS. The submit button shows as "OK" because of an unarchived image asset. For wesites what are short enough we may see the lost image on <CQ Counter>, e.g. http://cqcounter.com/whois/www/wahidfutbol.com.html[wahidfutbol] shows it.}
 
 \Image[https://raw.githubusercontent.com/cirosantilli/media/master/cia-2010-covert-communication-websites/screenshots/classymotors.net-reconstruction-ui.jpg]
 {title=<Comms reconstruction> of https://web.archive.org/web/20110201191814/http://europeannewsflash.com[classymotors.net]}
