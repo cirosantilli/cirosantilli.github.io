@@ -1,0 +1,1993 @@
+#!/usr/bin/env python3
+"""Download archived websites by listing CDX captures or crawling a replayed homepage.
+
+Captures are saved as HOST/TIMESTAMP/PATH under the output directory.
+No downloaded script, applet or HTML is executed. No live site is fetched.
+"""
+import argparse
+import calendar
+from collections import deque
+from copy import copy
+import concurrent.futures
+from contextlib import ExitStack, contextmanager
+import csv
+import datetime as dt
+import email.utils
+import errno
+import filecmp
+import fcntl
+import hashlib
+import heapq
+import importlib.util
+from html.parser import HTMLParser
+import json
+import mimetypes
+import os
+import select
+import signal
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+import re
+import threading
+import time
+from types import SimpleNamespace
+from urllib.parse import urljoin, urlsplit, urlunsplit, urlencode, unquote, unquote_plus, quote
+import requests
+
+BASE = Path.cwd()
+STATE = BASE / 'site-review'
+MIRROR = BASE / 'site-mirrors'
+DUMP = None
+RATE_DIR = None
+HTTP_COOLDOWN_SECONDS = 300
+SEED_CACHE = None
+assets = None  # Loaded only when the separate external archive is requested.
+ANCHOR = dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d%H%M%S')
+LOCK = threading.RLock()
+STOP = threading.Event()
+OUTPUT_LOCK = threading.Lock()
+ASSET_EXT = re.compile(r'\.(?:css|js|mjs|jpe?g|png|gif|webp|svg|ico|bmp|woff2?|ttf|eot|otf|jar|class|swf)(?:$|[?;])', re.I)
+PAGE_EXT = re.compile(r'\.(?:html?|php\d?|asp[x]?|jsp|shtml)(?:$|[?;])', re.I)
+
+
+def report(message):
+    with OUTPUT_LOCK:
+        print(message, flush=True)
+
+
+def report_download(url, port=None, outcome=None, elapsed=None):
+    fields = []
+    if outcome is not None:
+        fields.append(str(outcome) if elapsed is None else f'{outcome} {elapsed:.1f}s')
+    if port is not None:
+        fields.append(f"tor: {str(port).removeprefix('managed-')}")
+    suffix = f" ({', '.join(fields)})" if fields else ''
+    report(f'DOWNLOAD {url}{suffix}')
+
+
+def save(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + f'.{threading.get_ident()}.new')
+    temp.write_text(json.dumps(value, indent=2, ensure_ascii=True) + '\n')
+    temp.replace(path)
+
+
+class FailedDownloads:
+    """Unresolved Wayback URLs shared by all runs writing to this mirror."""
+
+    def __init__(self, root):
+        self.path = root / 'meta.json'
+        self.lock_path = root / '.wayback-machine-download' / 'meta.lock'
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        self.version = None
+        self.update()
+
+    def update(self, url=None, failed=False):
+        # A different date range or work directory can have its own controller.
+        with self.lock_path.open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                stat = self.path.stat()
+                version = (stat.st_ino, stat.st_mtime_ns)
+            except FileNotFoundError:
+                version = None
+            if version is None or version != self.version:
+                self.meta = json.loads(self.path.read_text()) if version is not None else {}
+                urls = self.meta.get('failed_urls', [])
+                if not isinstance(urls, list) or not all(isinstance(item, str) for item in urls):
+                    raise ValueError(f'Invalid failed_urls in {self.path}')
+                self.urls = set(urls)
+                self.version = version
+            if url is not None and (url in self.urls) != failed:
+                if failed:
+                    self.urls.add(url)
+                else:
+                    self.urls.remove(url)
+            elif 'failed_urls' in self.meta:
+                return
+            self.meta['failed_urls'] = sorted(self.urls)
+            self.version = None
+            save(self.path, self.meta)
+            stat = self.path.stat()
+            self.version = (stat.st_ino, stat.st_mtime_ns)
+
+
+def archive_error(data):
+    title=re.search(rb'<title[^>]*>(.*?)</title>',data[:16384],re.I|re.S)
+    head=(title[1] if title else b'')+data[:1200]
+    return bool(re.search(rb'Welcome to the US Petabox|Wayback Machine.*has not archived|This URL has been excluded from the Wayback Machine|<title>Wayback Machine</title>',head,re.I|re.S))
+
+
+def key(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def unwrap(url):
+    if url.startswith('//'):
+        url = 'https:' + url
+    parsed = urlsplit(url)
+    if parsed.hostname == 'web.archive.org':
+        match = re.match(r'/web/(\d{1,14})[a-z_]*/(https?://.*)', parsed.path + ('?' + parsed.query if parsed.query else ''))
+        if match:
+            return match[2]
+    return url
+
+
+def normalize(url, base):
+    url = unwrap(url.strip())
+    parsed = urlsplit(urljoin(base, url))
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
+        return None
+    if parsed.hostname.lower() == 'web.archive.org':
+        return None
+    try:
+        host = parsed.hostname.encode('idna').decode().lower()
+        port = parsed.port
+    except (ValueError, UnicodeError):
+        return None
+    if ':' in host:  # Keep this domain-name crawler out of ambiguous IPv6 path layouts.
+        return None
+    netloc = host + (':' + str(port) if port and port != (80 if parsed.scheme == 'http' else 443) else '')
+    path = quote(parsed.path or '/', safe="/%:@!$&'()*+,;=-._~")
+    query = quote(parsed.query, safe="/%?:@!$&'()*+,;=-._~[]")
+    return urlunsplit((parsed.scheme.lower(), netloc, path, query, ''))
+
+
+def family(host, domain):
+    host, domain = host.lower().removeprefix('www.'), domain.lower().removeprefix('www.')
+    return host == domain or host.endswith('.' + domain)
+
+
+def replay_parts(url, headers=None):
+    parsed = urlsplit(url)
+    match = re.match(r'/web/(\d{14})[a-z_]*/(https?://.*)', parsed.path + ('?' + parsed.query if parsed.query else ''))
+    if not match:
+        return None
+    stamp, original = match.groups()
+    headers = {k.lower(): v for k, v in (headers or {}).items()}
+    if headers.get('memento-datetime'):
+        try:
+            stamp = email.utils.parsedate_to_datetime(headers['memento-datetime']).astimezone(dt.timezone.utc).strftime('%Y%m%d%H%M%S')
+        except (TypeError, ValueError):
+            pass
+    original = normalize(original, original)
+    return (stamp, original) if original else None
+
+
+def css_refs(text):
+    # CSS escapes are common in quoted filenames and @import statements.
+    def clean(s):
+        s = re.sub(r'\\([0-9a-fA-F]{1,6})\s?', lambda m: chr(int(m[1], 16)) if int(m[1],16) <= 0x10ffff else '', s)
+        return re.sub(r'\\([^\n])', r'\1', s)
+    for match in re.finditer(r'url\(\s*(?:"([^"]*)"|\x27([^\x27]*)\x27|([^)]*?))\s*\)', text, re.I):
+        yield clean(next(v for v in match.groups() if v is not None))
+    for match in re.finditer(r'@import\s+["\x27]([^"\x27]+)["\x27]', text, re.I):
+        yield clean(match[1])
+
+
+class References(HTMLParser):
+    def __init__(self, text):
+        super().__init__(convert_charrefs=True)
+        self.refs = []
+        self.page_refs = 0
+        self.asset_refs = 0
+        self.base = None
+        self.style = False
+        self.script = False
+        self.applet_base = ''
+        self.overflow = False
+        self.feed(text)
+
+    def add(self, value, role='asset', codebase=''):
+        count=self.page_refs if role=='page' else self.asset_refs
+        if value and count < (500 if role=='page' else 5000):
+            self.refs.append((value, role, codebase))
+            if role=='page':self.page_refs+=1
+            else:self.asset_refs+=1
+        elif value:
+            self.overflow = True
+
+    def handle_starttag(self, tag, attrs):
+        a = {name: value or "" for name,value in attrs}
+        if tag == 'base' and a.get('href') and self.base is None:
+            self.base = a['href']
+        if tag == 'style': self.style = True
+        if tag == 'script': self.script = True
+        if tag == 'applet':
+            self.applet_base = a.get('codebase', '')
+            for value in a.get('archive', '').split(','):
+                self.add(value.strip(), 'asset', self.applet_base)
+            if not a.get('archive') and a.get('code'):
+                self.add(a['code'], 'asset', self.applet_base)
+        if tag == 'param' and a.get('name', '').lower() in ('movie', 'src', 'archive', 'filename'):
+            for value in a.get('value', '').split(','):
+                self.add(value.strip(), 'asset', self.applet_base)
+        if tag in ('iframe', 'frame'):
+            self.add(a.get('src'), 'frame')
+        elif tag in ('img', 'script', 'input', 'embed', 'audio', 'video', 'source', 'track'):
+            self.add(a.get('src'))
+        if tag == 'object': self.add(a.get('data'))
+        if tag in ('img','source'):
+            for attr in ('data-src','data-original','data-lazy-src'):self.add(a.get(attr))
+        if tag == 'video': self.add(a.get('poster'))
+        if tag == 'link' and any(r in a.get('rel', '').lower().split() for r in ('stylesheet', 'icon', 'shortcut', 'preload', 'modulepreload')):
+            self.add(a.get('href'))
+        if tag=='link' and 'alternate' in a.get('rel','').lower() and a.get('type','').lower() in ('application/rss+xml','application/atom+xml'):
+            self.add(a.get('href'))
+        if tag in ('a', 'area'): self.add(a.get('href'), 'page')
+        for attr in ('background', 'lowsrc', 'dynsrc'):
+            self.add(a.get(attr))
+        # Avoid splitting data: URL payloads into imaginary relative resources.
+        srcset = a.get('srcset', '')
+        if srcset and 'data:' not in srcset:
+            for item in srcset.split(','):
+                parts = item.strip().split()
+                if parts: self.add(parts[0])
+        for value in css_refs(a.get('style', '')): self.add(value)
+
+    def handle_endtag(self, tag):
+        if tag == 'style': self.style = False
+        if tag == 'script': self.script = False
+        if tag == 'applet': self.applet_base = ''
+
+    def handle_data(self, data):
+        if self.style:
+            for value in css_refs(data): self.add(value)
+        if self.script:
+            for value in script_refs(data): self.add(value, 'script-asset')
+
+
+def script_refs(text):
+    # Literal filenames only. Never evaluate arbitrary JavaScript or guess its state.
+    for match in re.finditer(r'''["']([^"'\n<>]{1,1024}\.(?:css|js|jpe?g|png|gif|webp|svg|ico|jar|swf)(?:\?[^"'\n<>]*)?)["']''', text, re.I):
+        yield match[1]
+
+
+def in_date_range(capture, start, end):
+    return (start is None or start <= capture) and (end is None or capture <= end)
+
+
+def cdx_dates(start, end):
+    return {name: value for name, value in (('from', start), ('to', end)) if value is not None}
+
+
+class Cache:
+    def __init__(self):
+        self.failed_downloads = None
+        self.urls = {}
+        self.dump_hosts = set()
+        self.lock = threading.RLock()
+        self.fetch_locks = {}
+
+    def add(self, url, capture, path, metadata=None, source='scan cache', source_path=None):
+        url = normalize(url, url)
+        if url and re.fullmatch(r'\d{14}', capture):
+            record = dict(url=url, capture=capture, path=str(path.resolve()), source_path=source_path or str(path.resolve()), metadata=metadata, source=source)
+            with self.lock:
+                self.urls.setdefault(url, []).append(record)
+
+    def load_scan(self):
+        bases = [BASE] + sorted((BASE/'tor-top').glob('worker-*'))
+        for base in bases:
+            for meta in (base/'domains').glob('*/*.body.meta.json'):
+                try:
+                    m = json.loads(meta.read_text())
+                    body = meta.with_name(meta.name.removesuffix('.meta.json'))
+                    parts = replay_parts(m.get('url', m.get('requested_url', '')), m.get('headers'))
+                    if m.get('status') == 200 and body.exists() and parts:
+                        self.add(parts[1], parts[0], body, str(meta), 'scan cache')
+                except (ValueError, OSError):
+                    continue
+        for file in (STATE/'domains').glob('*.json'):
+            try:
+                for item in json.loads(file.read_text()).get('items', {}).values():
+                    if item.get('status') == 'saved':
+                        record = item['record']
+                        self.add(record['url'], record['capture'], Path(record['path']), record.get('metadata'), 'review mirror', record.get('source_path'))
+            except (ValueError, OSError, KeyError):
+                continue
+
+    def load_dump(self, host):
+        with self.lock:
+            if host in self.dump_hosts: return
+            self.dump_hosts.add(host)
+            if DUMP is None: return
+            root = DUMP/host
+            if not root.is_dir(): return
+            for capture in root.iterdir():
+                if not re.fullmatch(r'\d{14}', capture.name) or not capture.is_dir(): continue
+                for file in capture.rglob('*'):
+                    if file.is_file() and not file.is_symlink():
+                        rel = file.relative_to(capture).as_posix()
+                        if '?' in rel and rel.endswith('/index.html'):
+                            rel = rel[:-len('/index.html')]
+                        paths = [rel]
+                        if rel.endswith('index.html'): paths.append(rel[:-len('index.html')])
+                        for path in paths:
+                            for scheme in ('http', 'https'):
+                                self.add(scheme+'://'+host+'/'+path, capture.name, file, source='existing dump')
+
+    def get(self, url, anchor, max_days=7, start=None, end=None):
+        self.load_dump(urlsplit(url).netloc)
+        target = dt.datetime.strptime(anchor, '%Y%m%d%H%M%S')
+        with self.lock:
+            options = [r for r in self.urls.get(url, []) if
+                       in_date_range(r['capture'], start, end)]
+        options.sort(key=lambda r: (abs((dt.datetime.strptime(r['capture'], '%Y%m%d%H%M%S')-target).total_seconds()),r['source']=='review mirror'))
+        for r in options:
+            if abs((dt.datetime.strptime(r['capture'], '%Y%m%d%H%M%S')-target).total_seconds()) > max_days*86400:
+                continue
+            if Path(r['path']).is_file():
+                with Path(r['path']).open('rb') as source:
+                    if archive_error(source.read(16384)):continue
+                return dict(r)
+        return None
+
+
+def mirror_path(record, mirror=None):
+    mirror = MIRROR if mirror is None else mirror
+    u = urlsplit(record['url'])
+    parts = [p for p in u.path.split('/') if p]
+    if any(unquote(p) in ('.', '..') or '\x00' in unquote(p) for p in parts):
+        raise ValueError('Unsafe archive path')
+    if not parts or u.path.endswith('/'): parts.append('index.html')
+    parts = [p if len(p.encode()) <= 200 else 'long-path-'+key(p) for p in parts]
+    if u.query:
+        suffix = '?' + quote(u.query, safe='=&%+:,;@')
+        parts[-1] += suffix if len((parts[-1]+suffix).encode()) <= 240 else '?query-'+key(u.query)
+    destination = mirror / u.netloc / record['capture']
+    destination = destination.joinpath(*parts)
+    if not destination.resolve().is_relative_to(mirror.resolve()): raise ValueError('Mirror path escapes root')
+    return destination
+
+
+def seed_for(row):
+    url = row.get('url') or 'http://' + row['domain'] + '/'
+    anchor = row.get('capture') or ANCHOR
+    if SEED_CACHE is not None:
+        host = urlsplit(url).netloc
+        choices = [url]
+        if urlsplit(url).path in ('', '/'):
+            alternate = host.removeprefix('www.') if host.startswith('www.') else 'www.' + host
+            choices.extend([url.replace('://' + host, '://' + alternate, 1)])
+        candidates = []
+        for choice in choices:
+            for scheme in ('http', 'https'):
+                choice = scheme + ':' + choice.split(':', 1)[1]
+                SEED_CACHE.load_dump(urlsplit(choice).netloc)
+                with SEED_CACHE.lock:
+                    rows = list(SEED_CACHE.urls.get(choice, []))
+                for record in rows:
+                    if in_date_range(record['capture'], row.get('start'), row.get('end')):
+                        candidates.append(record)
+        target = dt.datetime.strptime(anchor, '%Y%m%d%H%M%S')
+        candidates.sort(key=lambda r: abs((dt.datetime.strptime(r['capture'], '%Y%m%d%H%M%S') - target).total_seconds()))
+        for record in candidates:
+            path = Path(record['path'])
+            if path.is_file():
+                with path.open('rb') as source:
+                    if archive_error(source.read(16384)): continue
+                return record['url'], record['capture'], str(path)
+    return url, anchor, None
+
+
+class DeferredFetch(requests.RequestException):
+    def __init__(self, *args, retry_in_pass=True, timeout_seconds=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.retry_in_pass = retry_in_pass
+        self.timeout_seconds = timeout_seconds
+
+
+class RateGate:
+    """Shared start spacing; independent cooldowns for Tor SOCKS ports."""
+    def __init__(self, folder, interval, stop=None):
+        self.folder = Path(folder)
+        self.interval = interval
+        self.stop = stop
+
+    def transaction(self, update):
+        with (self.folder / 'rate.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            path = self.folder / 'rate.json'
+            state = json.loads(path.read_text()) if path.exists() else {}
+            result = update(state)
+            temp = path.with_suffix('.new')
+            temp.write_text(json.dumps(state, indent=2) + '\n')
+            temp.replace(path)
+            return result
+
+    def wait(self, port=None):
+        while True:
+            if self.stop is not None and self.stop():
+                raise InterruptedError('Stop requested while waiting for archive rate limit')
+            def reserve(state):
+                now = time.time()
+                interval = self.interval
+                if str(port).startswith('managed-') and now < state.get('managed_slow_until', 0):
+                    interval = max(interval, state['managed_interval'])
+                deadline = max(state.get('last_start', 0) + interval,
+                               state.get('cooldowns', {}).get(str(port), 0) if port is not None else state.get('cooldown_until', 0),
+                               state.get('cooldowns', {}).get('managed', 0) if str(port).startswith('managed-') else 0,
+                               state.get('ports', {}).get(str(port), 0) + (15 if port is not None else 0))
+                if now < deadline:
+                    return deadline - now
+                state['last_start'] = now
+                if port is not None:
+                    state.setdefault('ports', {})[str(port)] = now
+                return 0
+            delay = self.transaction(reserve)
+            if not delay:
+                return time.time()
+            time.sleep(min(delay, 2))
+
+    def backoff(self, seconds, port=None):
+        def update(state):
+            if port is None:
+                state['cooldown_until'] = max(state.get('cooldown_until', 0), time.time() + seconds)
+            else:
+                cooldowns = state.setdefault('cooldowns', {})
+                cooldowns[str(port)] = max(cooldowns.get(str(port), 0), time.time() + seconds)
+        self.transaction(update)
+
+    def throttle_managed_worker(self, port, seconds):
+        def update(state):
+            now = time.time()
+            cooldowns = state.setdefault('cooldowns', {})
+            cooldowns[port] = max(cooldowns.get(port, 0), now + seconds)
+            interval = self.interval
+            if now < state.get('managed_slow_until', 0):
+                interval = max(interval, state['managed_interval'])
+            state['managed_interval'] = min(interval * 2, max(60, self.interval * 2))
+            state['managed_slow_until'] = max(state.get('managed_slow_until', 0), now + seconds)
+            return state['managed_interval']
+        return self.transaction(update)
+
+
+def tor_control_paths(config_dir, port):
+    return config_dir / f'control-{port}.sock', config_dir / f'control-{port}.cookie'
+
+
+def tor_control_ready(config_dir, port):
+    endpoint, cookie = tor_control_paths(config_dir, port)
+    try:
+        return endpoint.is_socket() and cookie.is_file() and cookie.stat().st_size == 32
+    except OSError:
+        return False
+
+
+def tor_new_identity(config_dir, port):
+    """Request NEWNYM locally; never print authentication material."""
+    endpoint, cookie_path = tor_control_paths(config_dir, port)
+    cookie = cookie_path.read_bytes()
+    if len(cookie) != 32:
+        raise ValueError('Invalid Tor control cookie length')
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as control:
+        control.settimeout(5)
+        control.connect(str(endpoint))
+        with control.makefile('rwb') as stream:
+            for command in (b'AUTHENTICATE ' + cookie.hex().encode(), b'SIGNAL NEWNYM'):
+                stream.write(command + b'\r\n'); stream.flush()
+                for _ in range(50):
+                    line = stream.readline(8192)
+                    if not line.startswith(b'250'):
+                        raise ValueError('Tor control authentication or NEWNYM was rejected')
+                    if line[3:4] == b' ': break
+                else:
+                    raise ValueError('Unexpected Tor control response')
+
+
+def setup_tor_control(config_dir, ports, *, managed_only=False):
+    """Set up missing control sockets for the selected running Tor instances."""
+    if managed_only and (not config_dir.is_dir() or all(tor_control_ready(config_dir, p) for p in ports)):
+        return
+    directory = config_dir.stat()
+    if directory.st_uid != os.getuid() or directory.st_mode & 0o077:
+        raise ValueError(f'Tor requires a user-owned private control directory: {config_dir}. '
+                         'For your own tor-army directory, set its mode to 700 before reloading.')
+    # Downloaders with different output directories can share the same Tor army.
+    fd = os.open(config_dir, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        missing = [p for p in ports if not tor_control_ready(config_dir, p)]
+        if missing:
+            configure_tor_instances(config_dir, missing, managed_only)
+    finally:
+        os.close(fd)
+
+
+def configure_tor_instances(config_dir, ports, managed_only):
+    configurations = {}
+    for path in config_dir.glob('torrc_*'):
+        if not re.fullmatch(r'torrc_\d+', path.name): continue
+        content = path.read_text()
+        for match in re.finditer(r'^\s*SocksPort\s+(?:127\.0\.0\.1:)?(\d+)\b', content, re.M):
+            configurations[int(match[1])] = (path.resolve(), content)
+    processes = {}
+    for proc in Path('/proc').iterdir():
+        if not proc.name.isdigit(): continue
+        try:
+            if proc.stat().st_uid != os.getuid(): continue
+            argv = (proc / 'cmdline').read_bytes().split(b'\0')
+            if not argv or Path(os.fsdecode(argv[0])).name != 'tor': continue
+            index = argv.index(b'-f')
+            processes[Path(os.fsdecode(argv[index+1])).resolve()] = int(proc.name)
+        except (OSError, ValueError, IndexError): continue
+    changes = []
+    begin, end = '# BEGIN archive downloader control', '# END archive downloader control'
+    for port in ports:
+        if port not in configurations:
+            if managed_only: continue
+            raise ValueError(f'No tor-army config found for SOCKS port {port}')
+        path, content = configurations[port]
+        if path not in processes:
+            if managed_only: continue
+            raise ValueError(f'No running user-owned Tor instance for {path}')
+        plain = re.sub(re.escape(begin) + r'.*?' + re.escape(end) + r'\n?', '', content, flags=re.S)
+        if re.search(r'^\s*(?:ControlPort|ControlSocket|CookieAuthFile|HashedControlPassword)\s+', plain, re.M | re.I):
+            if managed_only: continue
+            raise ValueError(f'Existing custom control authentication in {path}; not overwritten')
+        plain = re.sub(r'^\s*CookieAuthentication\s+[^\n]*\n?', '', plain, flags=re.M)
+        endpoint, cookie = tor_control_paths(config_dir, port)
+        if len(os.fsencode(endpoint)) >= 104: raise ValueError('Tor control socket path is too long')
+        quote_path = lambda p: '"' + str(p).replace('\\', '\\\\').replace('"', '\\"') + '"'
+        revised = plain.rstrip() + '\n' + begin + '\n' + '\n'.join([
+            'ControlSocket ' + quote_path(endpoint),
+            'CookieAuthentication 1',
+            'CookieAuthFile ' + quote_path(cookie),
+        ]) + '\n' + end + '\n'
+        changes.append((path, content, revised, processes[path], port))
+    # Check each reload before changing the next instance.
+    for path, content, revised, pid, port in changes:
+        if content == revised and tor_control_ready(config_dir, port):
+            report(f'TOR CONTROL: SOCKS {port} controls already ready (PID {pid})')
+            continue
+        backup = path.with_name(path.name + '.before-archive-control')
+        if not backup.exists():
+            with backup.open('x') as out: out.write(content)
+            backup.chmod(path.stat().st_mode & 0o777)
+        temp = path.with_name(path.name + '.archive-control-new')
+        temp.write_text(revised); temp.chmod(path.stat().st_mode & 0o777); temp.replace(path)
+        os.kill(pid, signal.SIGHUP)
+        deadline = time.monotonic() + 10
+        while not tor_control_ready(config_dir, port):
+            if time.monotonic() >= deadline:
+                log = config_dir / (path.name.removeprefix('torrc_') + '.log')
+                raise ValueError(f'Tor control for SOCKS {port} did not become ready after reloading '
+                                 f'PID {pid}. Check {log}. Config backup: {backup}')
+            time.sleep(.05)
+        report(f'TOR CONTROL: SOCKS {port} socket and cookie ready (PID {pid}); backup {backup}')
+
+
+def kill_managed_tor(output):
+    """Signal only this user's tagged Tor children for the selected output."""
+    configs = set()
+    for root in Path(tempfile.gettempdir()).glob(f'wayback-tor-{os.getuid()}-*'):
+        try:
+            if root.is_symlink() or root.stat().st_uid != os.getuid() or (root/'output').read_text() != str(output):
+                continue
+            (root/'stop').touch()
+            configs.add(os.fsencode(root/'torrc'))
+        except FileNotFoundError:  # A pool finished while we were inspecting it.
+            continue
+    signaled = 0
+    if configs:
+        # Open the pidfd first, then check command-line identity. A recycled
+        # numeric PID cannot receive either signal intended for the old child.
+        pending = set()
+        poller = select.poll()
+        with ExitStack() as handles:
+            for proc in Path('/proc').iterdir():
+                if not proc.name.isdigit():
+                    continue
+                try:
+                    if proc.stat().st_uid != os.getuid():
+                        continue
+                    fd = os.pidfd_open(int(proc.name))
+                    try:
+                        argv = (proc/'cmdline').read_bytes().split(b'\0')
+                        if b'--defaults-torrc' not in argv:
+                            continue
+                        i = argv.index(b'--defaults-torrc')
+                        if (i == 0 or os.path.basename(argv[i-1]) != b'tor' or i+3 >= len(argv)
+                                or argv[i+1] not in configs or argv[i+2:i+4] != [b'-f', argv[i+1]]
+                                or b'--__OwningControllerProcess' not in argv):
+                            continue
+                        signal.pidfd_send_signal(fd, signal.SIGTERM)
+                        pending.add(fd)
+                        handles.callback(os.close, fd)
+                        poller.register(fd, select.POLLIN)
+                        signaled += 1
+                    finally:
+                        if fd not in pending:
+                            os.close(fd)
+                except (FileNotFoundError, ProcessLookupError, PermissionError):
+                    continue
+            deadline = time.monotonic() + 5
+            while pending and time.monotonic() < deadline:
+                for fd, _ in poller.poll(max(1, int((deadline-time.monotonic())*1000))):
+                    pending.remove(fd)
+                    poller.unregister(fd)
+            for fd in pending:
+                try:
+                    signal.pidfd_send_signal(fd, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+    report(f'Signaled {signaled} managed Tor process(es) for {output}')
+
+
+@contextmanager
+def managed_tor(count):
+    """Launch the pool, wait for every bootstrap, and reap every owned child."""
+    with tempfile.TemporaryDirectory(prefix=f'wayback-tor-{os.getuid()}-') as folder, ExitStack() as logs:
+        root = Path(folder)
+        config = root / 'torrc'
+        config.touch()
+        (root/'output').write_text(str(MIRROR))
+        endpoints, children, streams = [], [], []
+        try:
+            report(f'Starting {count} Tor instance(s)')
+            for number in range(1, count + 1):
+                if STOP.is_set() or (root/'stop').exists() or (STATE/'STOP').exists():
+                    raise InterruptedError('Tor startup interrupted')
+                endpoint = root / f'socks-{number}'
+                control, cookie = tor_control_paths(root, f'managed-{number}')
+                # Keep the original single-instance guard state for instance 1.
+                data = STATE / ('tor-data' if number == 1 else f'tor-data-{number}')
+                data.mkdir(mode=0o700, exist_ok=True)
+                command = ['tor', '--defaults-torrc', str(config), '-f', str(config),
+                           '--RunAsDaemon', '0', '--ClientOnly', '1', '--DataDirectory', str(data),
+                           '--SocksPort', f'unix:{endpoint}', '--Log', 'notice stdout',
+                           '--ControlSocket', str(control), '--CookieAuthentication', '1',
+                           '--CookieAuthFile', str(cookie),
+                           '--__OwningControllerProcess', str(os.getpid())]
+                log = root / f'tor-{number}.log'
+                with log.open('wb') as out:
+                    child = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+                    children.append(child)
+                streams.append(logs.enter_context(log.open(errors='replace')))
+                endpoints.append(endpoint)
+            deadline = time.monotonic() + 180
+            next_report = time.monotonic() + 15
+            ready = set()
+            bootstrap = {}
+            last_warning = {}
+            while len(ready) < count:
+                for number, (child, stream) in enumerate(zip(children, streams), 1):
+                    if STOP.is_set() or (root/'stop').exists() or (STATE/'STOP').exists():
+                        raise InterruptedError('Tor startup interrupted')
+                    for line in stream:
+                        if 'Bootstrapped ' in line:
+                            bootstrap[number] = line.split('Bootstrapped ', 1)[1].split('%', 1)[0] + '%'
+                        if '[warn]' in line or '[err]' in line:
+                            last_warning[number] = line.strip()
+                        if 'Bootstrapped 100%' in line:
+                            ready.add(number)
+                    if child.poll() is not None:
+                        reason = last_warning.get(number, 'no Tor warning logged')
+                        raise RuntimeError(f'Tor {number} exited during startup ({child.returncode}): {reason}')
+                if len(ready) < count:
+                    now = time.monotonic()
+                    if now >= next_report or now >= deadline:
+                        waiting = sorted(set(range(1, count + 1)) - ready)
+                        detail = ', '.join(f'{n} at {bootstrap.get(n, "0%")}' for n in waiting[:5])
+                        if len(waiting) > 5:
+                            detail += f' and {len(waiting) - 5} more'
+                        status = f'{len(ready)}/{count} Tor instances ready; waiting for {detail}'
+                        if now >= deadline:
+                            raise RuntimeError('Tor bootstrap timed out: ' + status)
+                        report(status)
+                        next_report = now + 15
+                    STOP.wait(0.25)
+            report(f'{count}/{count} Tor instances ready')
+            yield endpoints
+        finally:
+            for child in children:
+                if child.poll() is None:
+                    child.terminate()
+            deadline = time.monotonic() + 5
+            for child in children:
+                try:
+                    child.wait(timeout=max(0, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+
+
+class TorSession:
+    def __init__(self, module, port, gate):
+        self.module = module
+        self.port = port
+        self.gate = gate
+        endpoint = getattr(module, 'SOCKS_SOCKET', None)
+        self.control_dir = Path(endpoint).parent if endpoint else getattr(module, 'TOR_CONFIG_DIR', Path.home() / 'etc/tor')
+        self.proxy = ('socks5h://localhost' + quote(str(endpoint)) if endpoint
+                      else f'socks5h://127.0.0.1:{port}')
+        self.headers = {'User-Agent': 'HistoricalWebsiteResearch/1.0 (paced archival review)'}
+        self.proxy_failure_reason = (f'Cannot connect to the local Tor SOCKS listener on port {port}. '
+                                     'Check that Tor instance, then rerun this downloader; cached progress is retained.')
+
+    def get(self, url, timeout=None, allow_redirects=False):
+        self.module.LAST_RESPONSE_BYTES = 0
+        self.transfer_started = None
+        if not url.startswith('https://web.archive.org/') or allow_redirects:
+            raise ValueError('Only explicit archive.org HTTPS requests are allowed')
+        started = self.gate.wait(self.port)
+        with tempfile.TemporaryDirectory(prefix='curl-', dir=self.module.BASE) as folder:
+            body = Path(folder) / 'body'
+            head = Path(folder) / 'headers'
+            def preserve_partial(error, code=None):
+                self.module.LAST_RESPONSE_BYTES = body.stat().st_size if body.exists() else 0
+                if body.exists() or head.exists():
+                    saved = self.module.BASE / 'transport-failures' / Path(folder).name
+                    saved.mkdir(parents=True, exist_ok=True)
+                    for path in (body, head):
+                        if path.exists():
+                            shutil.copyfile(path, saved / path.name)
+                    self.module.save(saved / 'metadata.json', dict(url=url, tor_port=self.port,
+                        network_started_epoch=started, curl_exit_code=code, error=error,
+                        note='Incomplete/failed transfer, retained as evidence; not classified as a complete capture.'))
+            command = [
+                'curl', '--silent', '--show-error', '--compressed', '--globoff',
+                '--proto', '=https', '--proxy', self.proxy,
+                '--noproxy', '', '--connect-timeout', '20', '--max-time', '60',
+                '--user-agent', self.headers['User-Agent'],
+                '--dump-header', str(head), '--output', str(body),
+                '--write-out', '%{http_code} %{time_appconnect}', url,
+            ]
+            if getattr(self.module, 'MAX_RESPONSE_BYTES', None):
+                command[1:1] = ['--max-filesize', str(self.module.MAX_RESPONSE_BYTES)]
+            report_download(url, self.port)
+            self.transfer_started = time.monotonic()
+            try:
+                result = subprocess.run(command, capture_output=True, text=True, timeout=70)
+            except subprocess.TimeoutExpired as error:
+                preserve_partial(str(error))
+                raise self.module.DeferredFetch('Tor curl subprocess timeout: ' + str(error),
+                                                timeout_seconds=error.timeout) from error
+            http_code, _, tls_time = result.stdout.strip().partition(' ')
+            if result.returncode:
+                error = result.stderr.strip()
+                elapsed = time.monotonic() - self.transfer_started
+                preserve_partial(error, result.returncode)
+                # A zero TLS handshake time distinguishes a connection timeout
+                # from a slow response on an already established HTTPS circuit.
+                if result.returncode == 28 and http_code == '000' and re.fullmatch(r'0(?:\.0+)?', tls_time):
+                    self.gate.backoff(15, self.port)
+                    try:
+                        tor_new_identity(self.control_dir, self.port)
+                    except (OSError, ValueError) as control_error:
+                        report(f'TOR {self.port}: connection timeout; NEWNYM failed ({control_error})')
+                    else:
+                        report(f'TOR {self.port}: connection timeout; NEWNYM accepted')
+                if result.returncode == 63 and hasattr(self.module, 'ResponseLimitExceeded'):
+                    raise self.module.ResponseLimitExceeded('Individual response size limit: ' + error)
+                if result.returncode in (5, 7):
+                    raise self.module.requests.exceptions.ProxyError(
+                        f'ProxyError: Tor endpoint {self.port}: {error}')
+                # 97 includes SOCKS replies from a reachable Tor listener:
+                # general circuit failure / destination unreachable / refused.
+                # It does not establish that the local proxy is dead.
+                raise self.module.DeferredFetch(
+                    f'curl {result.returncode} via Tor port {self.port}: {error}',
+                    timeout_seconds=elapsed if result.returncode == 28 else None)
+            status = int(http_code)
+            headers = {}
+            for line in head.read_text(errors='replace').splitlines():
+                if line.startswith('HTTP/'):
+                    headers = {}
+                elif ':' in line:
+                    key, value = line.split(':', 1)
+                    headers[key.strip()] = value.strip()
+            if status in (429, 503):
+                retry = next((v for k, v in headers.items() if k.lower() == 'retry-after'), '')
+                try:
+                    seconds = float(retry)
+                except ValueError:
+                    try:
+                        seconds = email.utils.parsedate_to_datetime(retry).timestamp() - time.time()
+                    except (ValueError, TypeError, AttributeError):
+                        seconds = None
+                managed = bool(getattr(self.module, 'SOCKS_SOCKET', None))
+                delay = max(HTTP_COOLDOWN_SECONDS, seconds or 0)
+                if status == 429 and managed and seconds is None:
+                    interval = self.gate.throttle_managed_worker(self.port, delay)
+                    report(f'TOR {self.port}: HTTP 429; worker pause {delay:g}s, pool spacing {interval:g}s.')
+                elif status == 429 and not managed:
+                    config_dir = getattr(self.module, 'TOR_CONFIG_DIR', Path.home() / 'etc/tor')
+                    try:
+                        tor_new_identity(config_dir, self.port)
+                    except (OSError, ValueError) as error:
+                        report(f'TOR {self.port}: HTTP 429; NEWNYM failed ({type(error).__name__}: {error}); pausing only this worker.')
+                    else:
+                        delay = max(15, seconds or 0)
+                        report(f'TOR {self.port}: HTTP 429; NEWNYM accepted; worker pause {delay:g}s. Exit IP change is not guaranteed.')
+                    self.gate.backoff(delay, self.port)
+                else:
+                    if managed and status == 429:
+                        delay = max(self.gate.interval, seconds)
+                    scope = 'pool' if managed else 'worker'
+                    report(f'TOR {self.port}: HTTP {status}; {scope} cooldown {delay:g}s.')
+                    self.gate.backoff(delay, 'managed' if managed else self.port)
+            destination = getattr(self.module, 'RESPONSE_PATH', None)
+            if destination is None:
+                content = body.read_bytes()
+            else:
+                body.replace(destination)
+                content = None
+            return SimpleNamespace(status_code=status, url=url, headers=headers,
+                                   content=content, request_started_epoch=started,
+                                   tor_port=self.port)
+
+
+
+def parse_ports(text):
+    ports = []
+    for part in text.split(','):
+        if '-' in part:
+            start, end = map(int, part.split('-', 1))
+            ports.extend(range(start, end + 1))
+        else:
+            ports.append(int(part))
+    if not ports or len(set(ports)) != len(ports) or any(p < 1 or p > 65535 for p in ports):
+        raise argparse.ArgumentTypeError('Use distinct ports, for example 9051-9054')
+    return ports
+
+
+
+def domain_stage(row):
+    selection = str(STATE) + row.get('date_scope', '')
+    return MIRROR/'.wayback-machine-download'/'staging'/key(selection)[:12]/row['domain']
+
+
+def publish_stage(source, destination):
+    """Rename new host trees atomically; merge shared hosts without overwriting captures."""
+    if destination.is_symlink() or source.is_symlink():
+        raise ValueError('Symlink in mirror publication')
+    if source.is_dir():
+        if not destination.exists():
+            try:
+                source.rename(destination)
+                return
+            except OSError as error:
+                if error.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                    raise
+        for entry in source.iterdir():
+            publish_stage(entry, destination/entry.name)
+        source.rmdir()
+    else:
+        try:
+            os.link(source, destination)
+        except FileExistsError:
+            if not filecmp.cmp(source, destination, shallow=False):
+                raise ValueError(f'Conflicting capture: {destination.relative_to(MIRROR)}')
+        source.unlink()
+
+
+class MirrorWorker:
+    def __init__(self, args, cache, number, tor=None):
+        tor = tor or SimpleNamespace(RateGate=RateGate, TorSession=TorSession)
+        self.args, self.cache = args, cache
+        self.stage = None
+        self.root = STATE/'workers'/str(number)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.gate = tor.RateGate(RATE_DIR or BASE/'tor-top', args.interval, stop=lambda: STOP.is_set() or (STATE/'STOP').exists())
+        self.port = args.ports[number] if args.ports else None
+        sockets = getattr(args, 'tor_sockets', None)
+        endpoint = sockets[number % len(sockets)] if sockets else None
+        if endpoint:
+            self.port = f'managed-{number % len(sockets) + 1}'
+        if self.port:
+            shim = SimpleNamespace(BASE=self.root, requests=requests, DeferredFetch=DeferredFetch, save=save,
+                                   SOCKS_SOCKET=endpoint,
+                                   MAX_RESPONSE_BYTES=args.max_file_bytes, ResponseLimitExceeded=ValueError,
+                                   TOR_CONFIG_DIR=getattr(args, 'tor_config_dir', Path.home() / 'etc/tor'))
+            self.session = tor.TorSession(shim, self.port, self.gate)
+        else:
+            self.session = requests.Session()
+            self.session.headers['User-Agent'] = 'HistoricalWebsiteResearch/1.0 (bounded archival asset review)'
+
+    def working_path(self, path):
+        if self.stage is not None and not path.exists() and path.is_relative_to(MIRROR):
+            return self.stage / path.relative_to(MIRROR)
+        return path
+
+    def record_download(self, url, failed, offline=False):
+        if self.cache.failed_downloads and not (failed and (offline or STOP.is_set())):
+            self.cache.failed_downloads.update(url, failed)
+
+    @contextmanager
+    def track_download(self, url, offline=False):
+        try:
+            yield
+        except (OSError, ValueError):
+            self.record_download(url, True, offline)
+            raise
+        else:
+            self.record_download(url, False)
+
+    def request(self, url, state, max_bytes=None):
+        if (STATE/'STOP').exists():STOP.set()
+        if STOP.is_set(): raise DeferredFetch('Stopped')
+        if state['requests'] >= self.args.max_requests: raise ValueError('network request limit')
+        remaining=min(self.args.max_file_bytes,self.args.max_bytes-state.get('downloaded_bytes',0))
+        if max_bytes is not None:
+            remaining = min(remaining, max_bytes)
+        if remaining<=0:raise ValueError('site download byte limit')
+        if not url.startswith('https://web.archive.org/'):
+            raise ValueError('Non-Wayback request rejected')
+        state['requests'] += 1
+        stamp = time.time_ns()
+        body_path = self.root/(str(stamp)+'.body')
+        meta_path = self.root/(str(stamp)+'.json')
+        meta = dict(requested_url=url, started_utc=dt.datetime.now(dt.timezone.utc).isoformat(), tor_port=self.port)
+        outcome = 'error'
+        transfer_started = None
+        to_disk = getattr(self.args, 'mode', None) == 'cdx' and '/web/' in urlsplit(url).path
+        try:
+            if self.port:
+                self.session.module.MAX_RESPONSE_BYTES=remaining
+                self.session.module.RESPONSE_PATH = body_path if to_disk else None
+                response = self.session.get(url, allow_redirects=False)
+                if not to_disk: body_path.write_bytes(response.content)
+            else:
+                self.gate.wait()
+                report_download(url)
+                transfer_started = time.monotonic()
+                response = self.session.get(url, timeout=(20,45), allow_redirects=False, stream=True)
+                meta.update(status=response.status_code, headers=dict(response.headers))
+                length = 0
+                try:
+                    with body_path.open('wb') as partial:
+                        for chunk in response.iter_content(65536):
+                            partial.write(chunk); length += len(chunk)
+                            if length > remaining:
+                                raise ValueError('individual file size limit (partial response retained)')
+                finally:
+                    response.close()
+                if response.status_code in (429,503):
+                    retry = response.headers.get('Retry-After','')
+                    try: delay=float(retry)
+                    except ValueError:
+                        try: delay=email.utils.parsedate_to_datetime(retry).timestamp()-time.time()
+                        except (TypeError,ValueError): delay=0
+                    self.gate.backoff(max(HTTP_COOLDOWN_SECONDS, delay))
+            size = body_path.stat().st_size
+            with body_path.open('rb') as stream:
+                data = stream.read(16384) if to_disk else stream.read()
+            meta.update(status=response.status_code, headers=dict(response.headers), bytes=size)
+            if not to_disk: meta['sha256'] = key_bytes(data)
+            if size > remaining: raise ValueError('individual file/site download size limit')
+            outcome = response.status_code
+            if response.status_code == 429 or response.status_code >= 500:
+                raise DeferredFetch(f'Archive HTTP {response.status_code}',
+                                    retry_in_pass=response.status_code not in (429, 503))
+            return response.status_code, dict(response.headers), data, body_path, meta_path
+        except InterruptedError as error:
+            STOP.set();meta['error']=str(error)
+            outcome = 'stopped'
+            raise DeferredFetch('Stopped while waiting for rate limit') from error
+        except requests.RequestException as error:
+            meta['error'] = str(error)
+            if isinstance(error,requests.exceptions.ProxyError):
+                outcome = 'proxy error'
+                STOP.set()
+                print('DOWNLOAD STOP: local proxy/listener unavailable: ' + str(error), file=sys.stderr, flush=True)
+                raise DeferredFetch('Local proxy unavailable: '+str(error)) from error
+            if outcome == 'error':
+                message = str(error).lower()
+                timed_out = (isinstance(error, requests.exceptions.Timeout) or message.startswith('curl 28 ')
+                             or 'timed out' in message or 'subprocess timeout' in message)
+                outcome = 'timeout' if timed_out else 'transport error'
+                if timed_out:
+                    seconds = getattr(error, 'timeout_seconds', None)
+                    if seconds is None and transfer_started is not None:
+                        seconds = time.monotonic() - transfer_started
+                    if seconds is not None:
+                        meta['timeout_seconds'] = round(seconds, 3)
+            if isinstance(error, DeferredFetch):
+                raise
+            raise DeferredFetch(str(error)) from error
+        except ValueError as error:
+            meta['error']=str(error)
+            if 'size limit' in str(error).lower():
+                outcome = 'size limit'
+            raise
+        finally:
+            if self.port:
+                transfer_started = getattr(self.session, 'transfer_started', None)
+            elapsed = time.monotonic() - transfer_started if transfer_started is not None else None
+            transferred=body_path.stat().st_size if body_path.exists() else 0
+            if self.port:transferred=max(transferred,getattr(self.session.module,'LAST_RESPONSE_BYTES',0))
+            state['downloaded_bytes']=state.get('downloaded_bytes',0)+transferred
+            meta['retained_response_bytes']=transferred
+            save(meta_path, meta)
+            with LOCK:
+                with (STATE/'requests.jsonl').open('a') as out: out.write(json.dumps(meta)+'\n')
+            report_download(url, self.port, outcome, elapsed)
+            self.last_download_outcome = outcome
+
+    @contextmanager
+    def cdx_lookup(self, target):
+        self.last_download_outcome = None
+        try:
+            yield
+        except (OSError, ValueError) as error:
+            # A successful HTTP transfer can still contain an unusable index.
+            # Cache and pagination failures may have no transfer at all.
+            if self.last_download_outcome in (None, 200, 'error') and not STOP.is_set():
+                report(f'CDX: {target}: {error}')
+            raise
+
+    def fetch(self, item, state):
+        with self.cache.lock:
+            lock = self.cache.fetch_locks.setdefault(item['url'], threading.Lock())
+        with lock:
+            return self._fetch(item, state)
+
+    def _fetch(self, item, state):
+        capture = item.get('capture') or state['anchor']
+        # CDX already checked the exact destination on disk.
+        if getattr(self.args, 'mode', None) != 'cdx' or DUMP != MIRROR:
+            cached = self.cache.get(item['url'], capture, max_days=0 if item.get('capture') else 7,
+                                    start=getattr(self.args, 'start', None), end=getattr(self.args, 'end', None))
+            if cached: return cached
+        url = 'https://web.archive.org/web/'+capture+'id_/'+item['url']
+        seen = set()
+        for _ in range(6):
+            if url in seen: raise ValueError('redirect loop')
+            seen.add(url)
+            status, headers, data, path, meta = self.request(url,state)
+            if status == 200:
+                if archive_error(data):raise DeferredFetch('Wayback infrastructure/error page, not an original site capture')
+                parts = replay_parts(url,headers)
+                if not parts: raise ValueError('No actual capture timestamp')
+                record = dict(url=parts[1],capture=parts[0],path=str(path),metadata=str(meta),source='Wayback download')
+                if getattr(self.args, 'mode', None) != 'cdx':
+                    self.cache.add(parts[1],parts[0],path,str(meta),'Wayback download')
+                return record
+            if status in (301,302,303,307,308):
+                location = next((v for k,v in headers.items() if k.lower()=='location'),'')
+                url = urljoin(url,location)
+                if not url.startswith('https://web.archive.org/'):
+                    # HTTP Wayback redirects may be upgraded; never follow a live target.
+                    if url.startswith('http://web.archive.org/'): url='https:'+url[5:]
+                    else: raise ValueError('Redirect leaves Wayback: '+url)
+                continue
+            if status in (404,410): raise FileNotFoundError('Not archived: HTTP '+str(status))
+            raise DeferredFetch(f'Archive access failed: HTTP {status}', retry_in_pass=False)
+        raise ValueError('redirect limit')
+
+    def fetch_in_range(self, item, state, start, end):
+        record = self.fetch(item, state)
+        if in_date_range(record['capture'], start, end):
+            return record
+        # Nearest replay may select a capture just outside the user's range
+        # even if one exists inside. Query the nearest edge of the range.
+        params = {'url': item['url'], 'matchType': 'exact', **cdx_dates(start, end),
+                  'fl': 'timestamp,original', 'filter': 'statuscode:200', 'output': 'json',
+                  'limit': 1 if start and record['capture'] < start else -1}
+        index_url = 'https://web.archive.org/cdx/search/cdx?' + urlencode(params)
+        with self.cdx_lookup(item['url']), self.track_download(index_url):
+            status, _, data, _, _ = self.request(index_url, state)
+            if status != 200:
+                raise DeferredFetch(f'CDX returned HTTP {status}')
+            rows, _ = parse_cdx_page(data)
+        if rows:
+            stamp, original = rows[0]
+            if in_date_range(stamp, start, end):
+                return self.fetch(dict(item, url=original, capture=stamp), state)
+        return record  # Caller records out_of_period without publishing the body.
+
+    def add(self,state,url,role,referrer,depth=0,base=None):
+        url=normalize(url,base or referrer)
+        if not url: return
+        if getattr(self.cache, 'external', None) and role != 'page' and not assets.same_host(
+                urlsplit(url).netloc, urlsplit(referrer).netloc):
+            return  # The external asset queue handles embedded cross-host URLs.
+        if role=='page':
+            if not family(urlsplit(url).hostname,state['domain']): return
+            if depth > self.args.depth: return
+            if not PAGE_EXT.search(urlsplit(url).path) and Path(urlsplit(url).path).suffix: return
+        items=state['items']
+        item=items.get(url)
+        if item:
+            if referrer not in item['referrers']: item['referrers'].append(referrer)
+            if base and base not in item.setdefault('contexts',[]):item['contexts'].append(base)
+            # A nav link may later turn out to be an embedded frame dependency.
+            if role in ('frame','asset') and item['role']=='page': item['role']=role
+            return
+        if len(items) >= 2000:
+            state['reference_limit']=True;return
+        items[url]=dict(url=url,role=role,referrers=[referrer],contexts=[base or referrer],depth=depth,status='pending',attempts=0)
+
+    def discover(self,state,item,record,data):
+        url=record['url'];path=urlsplit(url).path.lower()
+        mime=mimetypes.guess_type(path)[0] or ''
+        if record.get('metadata'):
+            try:
+                headers=json.loads(Path(record['metadata']).read_text()).get('headers',{})
+                mime={k.lower():v for k,v in headers.items()}.get('content-type',mime)
+            except (OSError,ValueError): pass
+        if getattr(self.cache, 'external', None):
+            self.cache.external.discover(state['domain'], url, record['capture'], data, mime)
+        try:text=data.decode('utf-8-sig')
+        except UnicodeDecodeError:
+            match=re.search(r'charset\s*=\s*[\"\']?([\w-]+)', mime, re.I) or re.search(r'charset\s*=\s*[\"\']?([\w-]+)',data[:4096].decode('ascii','ignore'),re.I)
+            try:text=data.decode(match[1] if match else 'windows-1252',errors='replace')
+            except LookupError:text=data.decode('windows-1252',errors='replace')
+        is_html = not path.endswith(('.js','.mjs','.css')) and bool(re.search(r'<(?:!doctype\s+html|html|head|body|frameset)\b', text[:12000],re.I))
+        if is_html:
+            item['is_html']=True
+            state['html_pages']=sum(bool(i.get('is_html')) for i in state['items'].values())
+            refs=References(text)
+            if refs.overflow: state['reference_limit']=True
+            base=normalize(refs.base,url) if refs.base else url
+            base=base or url
+            for value,role,codebase in sorted(refs.refs,key=lambda r:r[1]=='page'):
+                effective=urljoin(base,codebase.rstrip('/')+'/') if codebase else base
+                self.add(state,value,role,url,item['depth']+(1 if role in ('page','frame') else 0),effective)
+        elif 'css' in mime or path.endswith('.css'):
+            for value in css_refs(text): self.add(state,value,'asset',url,item['depth'])
+        elif 'javascript' in mime or path.endswith(('.js','.mjs')):
+            # Script literal relative URLs resolve in the embedding document's
+            # context; source-relative candidates are also retained explicitly.
+            for value in script_refs(text):
+                for context in dict.fromkeys(item.get('contexts',item['referrers'])[:4]+[url]):
+                    self.add(state,value,'script-asset',url,item['depth'],context)
+        return is_html
+
+    def index(self,state):
+        params=dict(url=state['domain'],matchType='domain',output='json',fl='timestamp,original,mimetype,statuscode',
+                    filter='statuscode:200',collapse='urlkey',limit=str(self.args.index_limit),
+                    **cdx_dates(self.args.start, self.args.end))
+        index_url = 'https://web.archive.org/cdx/search/cdx?' + urlencode(params)
+        with self.track_download(index_url):
+            status,headers,data,path,meta=self.request(index_url,state)
+            if status!=200: raise DeferredFetch('CDX status '+str(status))
+            try:
+                result=json.loads(data)
+                rows=[dict(zip(result[0],row)) for row in result[1:self.args.index_limit+1]] if result else []
+            except (TypeError,ValueError,IndexError,KeyError): raise DeferredFetch('Invalid CDX response')
+        for row in rows:
+            url=row.get('original','')
+            if ASSET_EXT.search(url): self.add(state,url,'indexed-asset','http://'+state['domain']+'/',0)
+            elif PAGE_EXT.search(urlsplit(url).path) or not Path(urlsplit(url).path).suffix:
+                self.add(state,url,'page','http://'+state['domain']+'/',1)
+        state['index']=dict(status='saved',rows=len(rows),possibly_truncated=len(rows)>=self.args.index_limit,metadata=str(meta))
+
+    def run_site(self,row,offline=False):
+        domain=row['domain'];state_path=STATE/'domains'/(domain+'.json')
+        state=json.loads(state_path.read_text()) if state_path.exists() else None
+        start, end = self.args.start, self.args.end
+        if state is None or state.get('date_scope') != row.get('date_scope'):
+            url,anchor,source=seed_for(row)
+            if not in_date_range(anchor, start, end):
+                anchor, source = max(start or ANCHOR, ANCHOR), None
+                if end:
+                    anchor = min(anchor, end)
+            state=dict(domain=domain,date_scope=row.get('date_scope'),anchor=anchor,homepage=normalize(url,url),items={},requests=0,bytes=0,files=0,html_pages=0,index={'status':'pending'})
+            self.add(state,url,'homepage',url)
+            if source and Path(source).exists(): self.cache.add(url,anchor,Path(source),source='scan homepage')
+        state.setdefault('downloaded_bytes',0)
+        if not self.args.index_limit:
+            state['index']['status']='disabled'
+        elif state['index']['status']=='disabled':
+            state['index']['status']='pending'
+        limits={name:getattr(self.args,name) for name in ('max_files','max_pages','max_requests','max_bytes','max_file_bytes','depth','index_limit','start','end')}
+        if state.get('limits') != limits:
+            for item in state['items'].values():
+                if item['status'] in ('limited','out_of_period'):item['status']='pending'
+            if state['index']['status']=='limited':state['index']['status']='pending'
+        state['limits']=limits
+        if not any(i['role']=='homepage' and i['status']=='saved' for i in state['items'].values()):
+            url,anchor,source=seed_for(row)
+            if source and Path(source).exists() and in_date_range(anchor, start, end):
+                state.update(anchor=anchor,homepage=normalize(url,url))
+                self.add(state,url,'homepage',url)
+                self.cache.add(url,anchor,Path(source),source='scan homepage')
+        # A previous failure never becomes a completed/negative site verdict.
+        for item in state['items'].values():
+            if item['status'] == 'saved' and not self.working_path(Path(item['record']['path'])).is_file():
+                state['files'] -= 1
+                state['bytes'] -= item['record'].get('bytes', 0)
+                item.update(status='pending', expanded=False)
+            if item['status']=='deferred':item['status']='pending'
+        examined=set()
+        priorities={'homepage':0,'asset':1,'frame':2,'script-asset':3,'page':4,'indexed-asset':5}
+        try:
+            while not STOP.is_set():
+                candidates=[i for u,i in state['items'].items() if (i['status']=='pending' or (i['status']=='saved' and (not i.get('expanded') or not i.get('record',{}).get('source_path')))) and u not in examined]
+                candidates.sort(key=lambda i:(priorities[i['role']],i['url']!=state['homepage'],i['depth']))
+                if (STATE/'STOP').exists():STOP.set();break
+                if not candidates:
+                    if not offline and state['index']['status'] in ('pending','deferred') and self.args.index_limit:
+                        if state['files']>=self.args.max_files or state['requests']>=self.args.max_requests or state['bytes']>=self.args.max_bytes or state['downloaded_bytes']>=self.args.max_bytes:
+                            state['index']['status']='limited';break
+                        try:
+                            with self.cdx_lookup(domain):
+                                self.index(state)
+                        except DeferredFetch as error:state['index']=dict(status='deferred',error=str(error));break
+                        except ValueError as error:state['index']=dict(status='limited',error=str(error));break
+                        save(state_path,state);continue
+                    break
+                item=candidates[0];examined.add(item['url'])
+                if item['status']=='saved':
+                    if not item['record'].get('source_path'):
+                        original=self.cache.get(item['url'],item['record']['capture'],max_days=0)
+                        if original and key_bytes(Path(original['path']).read_bytes())==item['record']['sha256']:
+                            item['record']['source_path']=original['source_path']
+                    try:
+                        self.discover(state,item,item['record'],self.working_path(Path(item['record']['path'])).read_bytes())
+                        item['expanded']=True
+                        item.pop('expansion_error',None)
+                    except (OSError,ValueError,TypeError) as error:
+                        item['expansion_error']=str(error)
+                    save(state_path,state);continue
+                if state['files']>=self.args.max_files or state['bytes']>=self.args.max_bytes:
+                    item.update(status='limited',reason='site file/byte limit');continue
+                if item['role'] in ('page','frame') and state['html_pages']>=self.args.max_pages:
+                    item.update(status='limited',reason='HTML page limit');continue
+                if item['role']=='frame' and item['depth']>3:
+                    item.update(status='limited',reason='frame nesting limit');continue
+                requested = f"https://web.archive.org/web/{state['anchor']}id_/{item['url']}"
+                try:
+                    if offline:
+                        record=self.cache.get(item['url'],state['anchor'],start=start,end=end)
+                        if not record:continue
+                    else:
+                        item['attempts']+=1
+                        record=self.fetch_in_range(item, state, start, end)
+                    if not in_date_range(record['capture'], start, end):
+                        item.update(status='out_of_period',record=record);continue
+                    data=Path(record['path']).read_bytes()
+                    if len(data)>self.args.max_file_bytes or state['bytes']+len(data)>self.args.max_bytes:
+                        item.update(status='limited',reason='file/site byte limit',record=record);continue
+                    final_path=mirror_path(record)
+                    destination=self.working_path(final_path)
+                    destination.parent.mkdir(parents=True,exist_ok=True)
+                    if destination.exists():
+                        if key_bytes(destination.read_bytes())!=key_bytes(data):
+                            raise ValueError('Existing mirror path has different bytes; retained source separately: '+str(record['path']))
+                    else:
+                        with LOCK:
+                            # Atomic publication; never rewrite an archived capture.
+                            if not destination.exists():
+                                temp=destination.with_name(destination.name+'.'+str(threading.get_ident())+'.new')
+                                temp.write_bytes(data);temp.replace(destination)
+                            elif key_bytes(destination.read_bytes())!=key_bytes(data):raise ValueError('Mirror path conflict')
+                    record.setdefault('source_path',record['path'])
+                    record.update(path=str(final_path.resolve()),sha256=key_bytes(data),bytes=len(data))
+                    item.update(status='saved',record=record)
+                    state['files']+=1;state['bytes']+=len(data)
+                    if item['role']=='homepage':state['anchor']=record['capture']
+                    try:
+                        self.discover(state,item,record,data)
+                        item['expanded']=True
+                    except (OSError,ValueError,TypeError) as error:
+                        item['expanded']=False;item['expansion_error']=str(error)
+                except FileNotFoundError as error:
+                    item.update(status='unavailable',reason=str(error))
+                    parsed=urlsplit(item['url'])
+                    if item['role']=='homepage' and not parsed.hostname.startswith('www.'):
+                        alternate=urlunsplit((parsed.scheme,'www.'+parsed.netloc,parsed.path,parsed.query,''))
+                        self.add(state,alternate,'homepage',item['url'])
+                except DeferredFetch as error:item.update(status='deferred',reason=str(error))
+                except (ValueError,OSError) as error:item.update(status='limited',reason=str(error))
+                finally:
+                    if item['status'] in ('saved', 'deferred', 'unavailable', 'limited'):
+                        self.record_download(requested, item['status'] != 'saved', offline)
+                    save(state_path,state)
+            counts={s:sum(i['status']==s for i in state['items'].values()) for s in ('saved','pending','deferred','unavailable','limited','out_of_period')}
+            state['counts']=counts
+            state['status']=('pending' if any(i['status']=='saved' and not i.get('expanded') for i in state['items'].values()) or counts['pending'] or counts['deferred'] or state['index']['status'] in ('pending','deferred') else
+                             'partial' if counts['unavailable'] or counts['limited'] or counts['out_of_period'] or state.get('reference_limit') or state['index']['status']=='limited' else 'complete')
+            state['updated_utc']=dt.datetime.now(dt.timezone.utc).isoformat()
+            save(state_path,state)
+            report(f"DOMAIN: {domain} {state['status']} {counts}")
+            return state
+        except Exception:
+            save(state_path,state)
+            raise
+
+
+    def finish_external_assets(self, state, offline):
+        store = self.cache.external
+        site = state['domain']
+        def request(url, limit):
+            for _ in range(6):
+                assets.wayback_target(url)
+                try:
+                    status, headers, _, path, _ = self.request(url, state, max_bytes=limit)
+                except DeferredFetch as error:
+                    if STOP.is_set() or not error.retry_in_pass:
+                        raise
+                    raise assets.Transient(str(error)) from error
+                except ValueError as error:
+                    raise assets.LimitReached(str(error)) from error
+                headers = requests.structures.CaseInsensitiveDict(headers)
+                if status in (301, 302, 303, 307, 308) and headers.get('Location'):
+                    url = urljoin(url, headers['Location'])
+                    if url.startswith('http://web.archive.org/'):
+                        url = 'https:' + url[5:]
+                    continue
+                if status in (404, 410, 451):
+                    raise assets.Unavailable(f'HTTP {status}')
+                if status != 200 or archive_error(assets.read_body(path, 16384)):
+                    raise assets.Transient(f'Unusable Wayback response (HTTP {status})')
+                return url, headers, path
+            raise assets.Transient('Wayback redirect limit')
+
+        lookup = assets.CaptureLookup(request, min(self.args.max_file_bytes, 64 * 1024 * 1024))
+        state['primary_status'] = state['status']
+        files, size = state['files'], state['bytes']
+        limited = False
+        for job in store.jobs(site):
+            if STOP.is_set():
+                break
+            if files >= self.args.max_files or size >= self.args.max_bytes:
+                limited = True
+                break
+            lookup.max_bytes = min(lookup.max_bytes, self.args.max_bytes - size)
+            requested = assets.capture_url(job[2], job[1])
+            try:
+                path = store.resolve(site, job, lookup, offline)
+            except DeferredFetch:
+                self.record_download(requested, True, offline)
+                break
+            except assets.LimitReached as error:
+                self.record_download(requested, True, offline)
+                state['reason'] = str(error)
+                limited = True
+                break
+            self.record_download(requested, path is None, offline)
+            if path:
+                files += 1
+                size += path.stat().st_size
+        counts = state['external_assets'] = store.outcome(site)
+        if limited:
+            if state['status'] == 'complete':
+                state['status'] = 'partial'
+        elif counts.get('pending') or counts.get('retry'):
+            state['status'] = 'pending'
+        elif counts.get('missing') and state['status'] == 'complete':
+            state['status'] = 'partial'
+        save(STATE/'domains'/(site+'.json'), state)
+
+
+class CDXWorker(MirrorWorker):
+    """Enumerate every indexed successful capture, including unlinked files."""
+
+    def index_page(self, state, cursor, offline):
+        path = STATE / 'indexes' / state['domain'] / (key(cursor) + '.json')
+        if path.exists():
+            page = json.loads(path.read_text())
+            if page['generation'] == state['generation']:
+                return page
+        if offline:
+            raise DeferredFetch('CDX page missing from offline cache')
+        params = {'url': state['domain'], 'matchType': 'domain', 'output': 'json',
+                  'fl': 'timestamp,original', 'filter': 'statuscode:200',
+                  **cdx_dates(self.args.start, self.args.end), 'limit': 1000,
+                  'showResumeKey': 'true'}
+        if cursor:
+            params['resumeKey'] = unquote_plus(cursor)
+        index_url = 'https://web.archive.org/cdx/search/cdx?' + urlencode(params)
+        with self.track_download(index_url):
+            status, _, body, _, _ = self.request(index_url, state)
+            if status != 200:
+                raise DeferredFetch(f'CDX returned HTTP {status}')
+            rows, next_cursor = parse_cdx_page(body)
+        page = dict(rows=rows, next=next_cursor, generation=state['generation'])
+        save(path, page)
+        return page
+
+    def download_capture(self, original, stamp, state, offline):
+        record = dict(url=original, capture=stamp)
+        destination = mirror_path(record)
+        # Ruby dumps used foo/index.html for extensionless URLs. Leave room
+        # for a capture of foo/bar at the same timestamp.
+        parts = urlsplit(original)
+        if self.working_path(destination).is_dir() or (not self.working_path(destination).exists() and not parts.query
+                                    and not Path(parts.path).suffix and destination.name != 'index.html'):
+            destination = destination / 'index.html'
+        if not destination.resolve().is_relative_to(MIRROR):
+            raise ValueError('Mirror path escapes root')
+        destination = self.working_path(destination)
+        store = getattr(self.cache, 'external', None)
+        if destination.is_file():
+            if store:
+                store.discover(state['domain'], original, stamp, destination)
+            return destination
+        if offline:
+            result = self.cache.get(original, stamp, max_days=0)
+            if result is None:
+                raise DeferredFetch('Capture missing from offline cache')
+        else:
+            result = self.fetch(record, state)
+        if result['capture'] != stamp or result['url'] != original:
+            raise DeferredFetch(f"Replay resolved to {result['capture']} {result['url']}")
+        source = Path(result['path'])
+        size = source.stat().st_size
+        if size > self.args.max_file_bytes or state['bytes'] + size > self.args.max_bytes:
+            raise ValueError('mirror byte limit')
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        # The worker response is already complete. Publish it atomically, including
+        # when a subdomain was also requested as a separate input domain.
+        try:
+            os.link(source, destination)
+        except FileExistsError:
+            pass
+        except OSError as error:
+            if error.errno != errno.EXDEV:
+                raise
+            with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as temp:
+                stage = Path(temp.name)
+            try:
+                shutil.copyfile(source, stage)
+                try:
+                    os.link(stage, destination)
+                except FileExistsError:
+                    pass
+            finally:
+                stage.unlink(missing_ok=True)
+        if store:
+            mime = ''
+            if result.get('metadata'):
+                headers = json.loads(Path(result['metadata']).read_text()).get('headers', {})
+                mime = requests.structures.CaseInsensitiveDict(headers).get('Content-Type', '')
+            store.discover(state['domain'], original, stamp, destination, mime)
+        return destination
+
+    def run_site(self, row, offline=False):
+        domain = row['domain']
+        path = STATE / 'domains' / (domain + '.json')
+        previous = json.loads(path.read_text()) if path.exists() else {}
+        generation = previous.get('generation', time.time_ns())
+        if previous.get('date_scope') != row.get('date_scope') or (previous.get('status') == 'complete' and not offline):
+            generation = time.time_ns()  # Include newly indexed captures on a later run.
+        state = dict(domain=domain, date_scope=row.get('date_scope'), generation=generation, status='pending', items={},
+                     requests=0, files=0, bytes=0, downloaded_bytes=0)
+        save(path, state)
+        cursor = ''
+        visited = set()
+        try:
+            while not STOP.is_set():
+                with self.cdx_lookup(domain):
+                    if cursor in visited:
+                        raise DeferredFetch('CDX returned a repeated resume key')
+                    visited.add(cursor)
+                    page = self.index_page(state, cursor, offline)
+                for stamp, raw in page['rows']:
+                    if STOP.is_set():
+                        break
+                    url = normalize(raw, raw)
+                    if not url or not family(urlsplit(url).hostname, domain) or not in_date_range(stamp, self.args.start, self.args.end):
+                        continue
+                    if state['files'] >= self.args.max_files:
+                        raise ValueError('mirror file limit')
+                    try:
+                        with self.track_download(f'https://web.archive.org/web/{stamp}id_/{url}', offline):
+                            file = self.download_capture(url, stamp, state, offline)
+                    except (FileNotFoundError, DeferredFetch, ValueError, OSError) as error:
+                        status = 'deferred' if isinstance(error, DeferredFetch) else 'unavailable'
+                        state['items'][stamp + ' ' + url] = dict(url=url, role='capture', status=status,
+                                                                 reason=str(error), capture=stamp)
+                        if state['requests'] >= self.args.max_requests or state['downloaded_bytes'] >= self.args.max_bytes:
+                            raise ValueError('request or byte limit reached') from error
+                    else:
+                        state['files'] += 1
+                        state['bytes'] += file.stat().st_size
+                save(path, state)
+                cursor = page['next']
+                if not cursor:
+                    if not STOP.is_set():
+                        if not state['items']:
+                            state['status'] = 'complete'
+                        elif all(i['status'] == 'unavailable' for i in state['items'].values()):
+                            state['status'] = 'partial'
+                    break
+        except (DeferredFetch, ValueError, OSError) as error:
+            state['reason'] = str(error)
+            if isinstance(error, ValueError):
+                state['status'] = 'partial'
+        finally:
+            save(path, state)
+        return state
+
+
+def parse_cdx_page(body):
+    try:
+        data = json.loads(body)
+    except ValueError as error:
+        raise DeferredFetch('Invalid JSON from CDX') from error
+    if data == []:
+        return [], None
+    if not isinstance(data, list) or data[:1] != [['timestamp', 'original']]:
+        raise DeferredFetch('Missing CDX field header')
+    rows = data[1:]
+    cursor = None
+    if len(rows) >= 2 and rows[-2] == []:
+        tail = rows[-1]
+        if not isinstance(tail, list) or len(tail) != 1 or not isinstance(tail[0], str) or not tail[0]:
+            raise DeferredFetch('Invalid CDX resume key')
+        rows, cursor = rows[:-2], tail[0]
+    for row in rows:
+        if (not isinstance(row, list) or len(row) != 2 or not all(isinstance(x, str) for x in row)
+                or not re.fullmatch(r'\d{14}', row[0]) or not row[1].startswith(('http://', 'https://'))):
+            raise DeferredFetch('Invalid CDX capture row')
+    return rows, cursor
+
+
+def date_bound(value, end=False):
+    """Expand a year, month or day to its inclusive UTC boundary."""
+    if re.fullmatch(r'\d{4}-\d{2}(-\d{2})?', value):
+        value = value.replace('-', '')
+    if not value.isascii() or not value.isdigit() or len(value) not in (4, 6, 8, 14):
+        raise ValueError('Use YYYY, YYYY-MM, YYYY-MM-DD, or YYYYMMDDhhmmss')
+    if len(value) == 4:
+        value += '12' if end else '01'
+    if len(value) == 6:
+        day = calendar.monthrange(int(value[:4]), int(value[4:]))[1] if end else 1
+        value += f'{day:02}'
+    if len(value) == 8:
+        value += '235959' if end else '000000'
+    dt.datetime.strptime(value, '%Y%m%d%H%M%S')
+    return value
+
+
+def read_skip_file(path):
+    rules = json.loads(path.read_text(encoding='utf-8-sig'))
+    if not isinstance(rules, dict):
+        raise ValueError('Expected an object mapping domains to before/after dates')
+    result = {}
+    for name, rule in rules.items():
+        domain = domain_rows([(1, name)])[0]['domain'].removeprefix('www.')
+        if name.lower().rstrip('.').removeprefix('www.') != domain or domain in result:
+            raise ValueError(f'Invalid or duplicate skip-file domain: {name}')
+        if not isinstance(rule, dict) or not rule or rule.keys() - {'before', 'after'}:
+            raise ValueError(f'{name}: expected before and/or after')
+        if not all(isinstance(value, str) for value in rule.values()):
+            raise ValueError(f'{name}: dates must be strings')
+        start = date_bound(rule['before']) if 'before' in rule else None
+        end = date_bound(rule['after'], end=True) if 'after' in rule else None
+        if start and end and start > end:
+            raise ValueError(f'{name}: empty capture window')
+        result[domain] = start, end
+    return result
+
+
+def key_bytes(data): return hashlib.sha256(data).hexdigest()
+
+
+def summary():
+    counts={};files=bytes_=requests_=downloaded=0;rows=[];missing=[]
+    for p in sorted((STATE/'domains').glob('*.json')):
+        try:s=json.loads(p.read_text())
+        except ValueError:continue
+        status=s.get('status','pending');counts[status]=counts.get(status,0)+1
+        files+=s['files'];bytes_+=s['bytes'];requests_+=s['requests'];downloaded+=s.get('downloaded_bytes',0)
+        home=next((i.get('record',{}).get('path','') for i in s['items'].values() if i['role']=='homepage'),'')
+        rows.append([s['domain'],status,str(s['files']),str(s['requests']),home])
+        for item in s['items'].values():
+            if item['status']!='saved':missing.append([s['domain'],item['status'],item['role'],item['url'],item.get('reason','')])
+    save(STATE/'status.json',dict(updated_utc=dt.datetime.now(dt.timezone.utc).isoformat(),counts=counts,files=files,bytes=bytes_,downloaded_bytes=downloaded,requests=requests_))
+    for name,header,records in [('progress.tsv',['domain','status','files','requests','homepage'],rows),('missing.tsv',['domain','status','role','url','reason'],missing)]:
+        temp=STATE/(name+'.new')
+        with temp.open('w') as out:
+            writer=csv.writer(out,delimiter='\t');writer.writerow(header);writer.writerows(records)
+        temp.replace(STATE/name)
+
+
+def read_domains(path):
+    """Read DNS A-record TSV, one domain/URL per line, or an existing JSON list.
+
+    Existing classification fields in JSON are ignored; input order is retained.
+    """
+    text = path.read_text(encoding='utf-8-sig')
+    if path.suffix.lower() == '.json':
+        values = json.loads(text)
+        if not isinstance(values, list): raise ValueError('Expected a JSON list')
+        entries = []
+        for number, row in enumerate(values, 1):
+            if isinstance(row, dict):
+                row = row.get('domain') or row.get('host') or row.get('url')
+            entries.append((number, row))
+    else:
+        entries = []
+        for number, line in enumerate(text.splitlines(), 1):
+            if not line.strip() or line.lstrip().startswith('#'): continue
+            value = line.split()[0]
+            if value.lower() in ('domain', 'domain_name', 'hostname'): continue
+            entries.append((number, value))
+    return domain_rows(entries)
+
+
+def domain_rows(entries):
+    rows, seen = [], set()
+    for number, value in entries:
+        if not isinstance(value, str): raise ValueError('Missing domain on input row ' + str(number))
+        raw = value.strip().rstrip('.')
+        parts = replay_parts(raw)
+        original = parts[1] if parts else raw if '://' in raw else 'http://' + raw + '/'
+        url = normalize(original, original)
+        host = urlsplit(url).hostname if url else None
+        if not host or '.' not in host or len(host) > 253 or any(
+                not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label) for label in host.split('.')):
+            raise ValueError('Invalid domain on input row ' + str(number) + ': ' + value)
+        if host in seen: continue
+        seen.add(host)
+        rows.append(dict(domain=host, source_line=number, url=url, capture=parts[0] if parts else None))
+    if not rows: raise ValueError('No domains found')
+    return rows
+
+
+def main():
+    global BASE, STATE, MIRROR, DUMP, RATE_DIR, SEED_CACHE, ANCHOR, assets
+    parser = argparse.ArgumentParser(description=__doc__, epilog=(
+        'Examples: %(prog)s domains.txt --from 2010 --to 2012; '
+        '%(prog)s --mode crawl --timestamp 20200101000000 example.org. '
+        'Use --no-skip-existing when resuming a partial domain.'
+    ))
+    control_only = any(flag in sys.argv[1:] for flag in ('--tor-kill', '--setup-tor-control'))
+    parser.add_argument('domains', nargs='*' if control_only else '+', metavar='DOMAIN_OR_FILE',
+                        help='Domains, homepage URLs, or domain list files (text, TSV, or JSON)')
+    parser.add_argument('--mode', choices=['cdx','crawl'], default='cdx',
+                        help='List captures in CDX (default), or crawl links from a homepage')
+    parser.add_argument('--skip-file', type=Path, metavar='JSON',
+                        help='Per-domain date exceptions, e.g. {"example.org":{"after":"2012"}} skips 2013 onward')
+    parser.add_argument('--skip-existing', action=argparse.BooleanOptionalAction, default=True,
+                        help='Skip existing domain directories (default). Use --no-skip-existing to fill gaps.')
+    parser.add_argument('--output', '-o', type=Path, help='Mirror root (default: current directory)')
+    parser.add_argument('--download-external-assets', type=Path, metavar='OUTPATH',
+                        help='Queue embedded third-party assets per site and save nearest captures in OUTPATH')
+    parser.add_argument('--work-dir', type=Path, help='Checkpoint directory (default: OUTPUT/.wayback-machine-download)')
+    parser.add_argument('--cache-dump', type=Path, help='Optional additional mirror to reuse')
+    parser.add_argument('--rate-dir', type=Path, help='Shared rate gate; default: WORK_DIR/tor-top, compatible with the discovery scanner')
+    proxy = parser.add_mutually_exclusive_group()
+    proxy.add_argument('--tor', type=int, metavar='N', help='Start N private Tor instances (one worker per instance by default)')
+    proxy.add_argument('--tor-kill', action='store_true', help='Stop downloader-managed Tor instances for this output directory and exit')
+    proxy.add_argument('--ports', '--tor-ports', type=parse_ports, help='Existing Tor SOCKS ports, e.g. 9051-9070; configures missing control sockets for running tor-army instances')
+    parser.add_argument('--tor-config-dir', type=Path, default=Path.home() / 'etc/tor', help='tor-army configs and local control sockets (default: %(default)s)')
+    parser.add_argument('--setup-tor-control', action='store_true', help='Set up cookie-authenticated control sockets and reload selected tor-army instances, then exit without downloads')
+    parser.add_argument('--workers', type=int, help='Override worker count (1–20; default: 1 direct or one per Tor instance)')
+    parser.add_argument('--interval', type=float, default=1, help='Shared global request spacing, minimum 1 second; 15s per port')
+    parser.add_argument('--timestamp', help='Preferred homepage timestamp, YYYYMMDDhhmmss')
+    parser.add_argument('--offline', action='store_true', help='Import cached files and discover dependencies without requests')
+    parser.add_argument('--plan', action='store_true', help='Validate input/options and print the plan without downloads or state changes')
+    parser.add_argument('--domain', action='append', help='Restrict to these input domains (repeatable)')
+    parser.add_argument('--passes', type=int, default=3, help='Maximum attempts per domain (1–3; default: 3). Each domain retries independently after 60/120s')
+    parser.add_argument('--max-files', type=int, default=None)
+    parser.add_argument('--max-pages', type=int, default=12)
+    parser.add_argument('--max-requests', type=int)
+    parser.add_argument('--max-bytes', type=int)
+    parser.add_argument('--max-file-bytes', type=int)
+    parser.add_argument('--depth', type=int, default=1)
+    parser.add_argument('--index-limit', type=int, default=0, help='Bounded CDX URL listing per site; 0 disables')
+    parser.add_argument('--from', '--first-year', '-f', dest='start', metavar='DATE',
+                        help='Inclusive first capture date (year, month, day, or 14-digit UTC timestamp); default: no lower bound')
+    parser.add_argument('--to', '--last-year', '-t', dest='end', metavar='DATE', help='Inclusive last capture date; default: no upper bound')
+    args = parser.parse_intermixed_args()
+    for name, bound in [('max_files',200), ('max_requests',300), ('max_bytes',50*1024*1024),
+                        ('max_file_bytes',8*1024*1024)]:
+        if getattr(args, name) is None:
+            setattr(args, name, bound if args.mode == 'crawl' else sys.maxsize)
+    args.tor_config_dir = args.tor_config_dir.resolve()
+    if args.setup_tor_control and not args.ports:
+        parser.error('--setup-tor-control requires --ports')
+    if args.tor_kill:
+        return kill_managed_tor((args.output or Path.cwd()).resolve())
+    if args.tor is not None and args.tor < 1:
+        parser.error('--tor requires a positive number of instances')
+    if args.workers is not None and not 1 <= args.workers <= 20:
+        parser.error('--workers must be between 1 and 20')
+    if args.ports and args.workers not in (None, 1):
+        parser.error('Use --ports or --workers; Tor mode uses one worker per port')
+    args.workers = args.workers or args.tor or 1
+    if not 1 <= args.interval <= 60 or any(getattr(args,k) <= 0 for k in ('max_files','max_pages','max_requests','max_bytes','max_file_bytes')) or not 0 <= args.index_limit <= 1000 or not 0 <= args.depth <= 3 or not 1 <= args.passes <= 3:
+        parser.error('Invalid limits')
+    try:
+        if args.start is not None:
+            args.start = date_bound(args.start)
+        if args.end is not None:
+            args.end = date_bound(args.end, end=True)
+        if args.start and args.end and args.end < args.start:
+            raise ValueError('--to precedes --from')
+        timestamp_key = args.timestamp or 'latest'
+        if args.timestamp is None:
+            now = dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d%H%M%S')
+            args.timestamp = max(now, args.start or now)
+            if args.end:
+                args.timestamp = min(args.timestamp, args.end)
+        elif len(args.timestamp) != 14 or not in_date_range(date_bound(args.timestamp), args.start, args.end):
+            raise ValueError('--timestamp must be a 14-digit timestamp inside the date range')
+        rows = []
+        for value in args.domains:
+            path = Path(value)
+            if '://' not in value and (path.is_file() or path.suffix.lower() in ('.json', '.txt', '.tsv') or '/' in value):
+                rows.extend(read_domains(path))
+            else:
+                rows.extend(domain_rows([(1, value)]))
+        unique = {}
+        for row in rows:
+            unique.setdefault(row['domain'], row)
+        rows = list(unique.values())
+        rules = read_skip_file(args.skip_file) if args.skip_file else {}
+        for row in rows:
+            host = row['domain']
+            # The most specific configured domain applies to its subdomains.
+            rule = None
+            while '.' in host and rule is None:
+                rule = rules.get(host)
+                host = host.partition('.')[2]
+            start, end = args.start, args.end
+            if rule:
+                lower, upper = rule
+                if lower and (not start or lower > start):
+                    start = lower
+                if upper and (not end or upper < end):
+                    end = upper
+                if (start, end) != (args.start, args.end):
+                    row['date_scope'] = f'/{start or "any"}-{end or "any"}'
+            row.update(start=start, end=end)
+    except (OSError, ValueError) as error: parser.error(str(error))
+    if args.domain:
+        selected = {d.lower().rstrip('.') for d in args.domain}
+        unknown = selected - {r['domain'] for r in rows}
+        if unknown: parser.error('Not in input: ' + ', '.join(sorted(unknown)))
+        rows = [r for r in rows if r['domain'] in selected]
+    args.ports = args.ports or []
+    MIRROR = (args.output or Path.cwd()).resolve()
+    BASE = (args.work_dir or MIRROR/'.wayback-machine-download').resolve()
+    selection_root = BASE / key(str(MIRROR))[:12]
+    date_span = f"{args.start or 'any'}-{args.end or 'any'}" if args.start or args.end else 'all'
+    suffix = '-' + timestamp_key if args.mode == 'crawl' else ''
+    STATE = selection_root / f'{args.mode}-{date_span}{suffix}'
+    # Resume checkpoints written before open bounds were named explicitly.
+    if not STATE.exists() and (args.start is None or args.end is None):
+        previous = selection_root / f"{args.mode}-{args.start or '00010101000000'}-{args.end or '99991231235959'}{suffix}"
+        if previous.is_dir():
+            STATE = previous
+    if args.download_external_assets is not None:
+        args.download_external_assets = args.download_external_assets.expanduser().resolve()
+        if args.download_external_assets == MIRROR:
+            parser.error('--download-external-assets needs a separate directory from the primary mirror')
+        STATE = STATE / ('external-' + key(str(args.download_external_assets))[:12])
+    DUMP = (args.cache_dump or MIRROR).resolve()
+    RATE_DIR = args.rate_dir.resolve() if args.rate_dir else BASE/'tor-top'
+    ANCHOR = args.timestamp
+    windows = {r['domain']: cdx_dates(r['start'], r['end']) for r in rows if r.get('date_scope')}
+    skipped_dates = [r['domain'] for r in rows if r['start'] and r['end'] and r['start'] > r['end']]
+    if skipped_dates:
+        excluded = set(skipped_dates)
+        rows = [r for r in rows if r['domain'] not in excluded]
+    skipped = []
+    if args.skip_existing:
+        hosts = {p.name.lower().removeprefix('www.').removesuffix(':80').removesuffix(':443')
+                 for p in MIRROR.iterdir() if p.is_dir()} if MIRROR.is_dir() else set()
+        for row in rows:
+            domain = row['domain']
+            if domain.removeprefix('www.') not in hosts or domain_stage(row).is_dir():
+                continue
+            checkpoint = STATE/'domains'/(domain+'.json')
+            if args.download_external_assets and checkpoint.is_file():
+                saved = json.loads(checkpoint.read_text())
+                counts = saved.get('external_assets', {})
+                if counts.get('pending') or counts.get('retry'):
+                    row['external_only'] = (saved.get('date_scope') == row.get('date_scope')
+                                            and saved.get('primary_status') in ('partial', 'complete'))
+                    continue
+            skipped.append(domain)
+        excluded = set(skipped)
+        rows = [r for r in rows if r['domain'] not in excluded]
+    settings = {k: str(v) if isinstance(v,Path) else v for k,v in vars(args).items()}
+    plan = dict(options=settings, domains=len(rows), skipped_existing=len(skipped),
+                first_domains=[r['domain'] for r in rows[:10]], output=str(MIRROR), state=str(STATE))
+    if args.skip_file:
+        plan.update(domain_date_windows=windows, skipped_by_date=skipped_dates)
+    if args.plan:
+        print(json.dumps(plan, indent=2)); return
+    if args.setup_tor_control:
+        try: setup_tor_control(args.tor_config_dir, args.ports)
+        except (OSError, ValueError) as error: parser.error(str(error))
+        print('Control setup complete. Rerun without --setup-tor-control to resume downloads.', flush=True)
+        return
+    if skipped_dates:
+        print(f'Skipped {len(skipped_dates)} domains outside their capture windows.')
+    if not rows:
+        if not skipped: return
+        print(f'All {len(skipped)} input domains already exist in the mirror.')
+        return
+    if not args.offline and (args.tor or args.ports) and not shutil.which('curl'):
+        parser.error('Tor mode requires curl')
+    if not args.offline and args.tor and not shutil.which('tor'):
+        parser.error('--tor requires the tor executable in PATH')
+    STATE.mkdir(parents=True, exist_ok=True); (STATE/'domains').mkdir(exist_ok=True)
+    if not args.work_dir:
+        ignore = BASE / '.gitignore'
+        try:
+            with ignore.open('x') as out:
+                out.write('*\n')
+        except FileExistsError:
+            pass
+    MIRROR.mkdir(parents=True, exist_ok=True); RATE_DIR.mkdir(parents=True, exist_ok=True)
+    lock = (STATE/'controller.lock').open('a')
+    try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError: parser.error('A downloader already holds this work directory')
+    if (STATE/'STOP').exists(): parser.error('Remove ' + str(STATE/'STOP') + ' before resuming')
+    if args.ports and not args.offline:
+        try:
+            setup_tor_control(args.tor_config_dir, args.ports, managed_only=True)
+        except (OSError, ValueError) as error:
+            report(f'TOR CONTROL: {error}. Continuing with SOCKS.')
+    if args.tor and not args.offline:
+        signal.signal(signal.SIGTERM, lambda *_: STOP.set())
+    try:
+        with ExitStack() as stack:
+            store = None
+            if args.download_external_assets:
+                spec = importlib.util.spec_from_file_location('wayback_assets', Path(__file__).resolve().with_name('wayback_assets.py'))
+                assets = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(assets)
+                store = stack.enter_context(assets.open_store(args.download_external_assets, str(STATE)))
+            args.tor_sockets = stack.enter_context(managed_tor(args.tor)) if args.tor and not args.offline else []
+            return run_downloads(args, rows, plan, store)
+    except (KeyboardInterrupt, InterruptedError):
+        return 130
+    except RuntimeError as error:
+        print(error, file=sys.stderr)
+        return 1
+
+
+def schedule_domains(executor, rows, run, workers, attempts, check_stop, retry_delay=60):
+    first_attempts = deque(range(len(rows)))
+    retries = []  # (ready time, input position, attempt number)
+    active = {}
+    last_report = time.monotonic()
+    summary()
+    while (first_attempts or retries or active) and not check_stop():
+        while len(active) < workers and not check_stop():
+            if retries and retries[0][0] <= time.monotonic():
+                _, index, attempt = heapq.heappop(retries)
+                report(f"Retry {attempt}/{attempts}: {rows[index]['domain']}")
+            elif first_attempts:
+                index = first_attempts.popleft()
+                attempt = 1
+            else:
+                break
+            active[executor.submit(run, rows[index])] = index, attempt
+
+        timeout = 1.0  # Poll the stop file even while all workers are busy.
+        if retries and len(active) < workers:
+            timeout = min(timeout, max(0, retries[0][0] - time.monotonic()))
+        if active:
+            done, _ = concurrent.futures.wait(active, timeout=timeout,
+                                              return_when=concurrent.futures.FIRST_COMPLETED)
+            for future in done:
+                index, attempt = active.pop(future)
+                status = future.result()
+                if status in (None, 'pending') and attempt < attempts:
+                    due = time.monotonic() + attempt * retry_delay
+                    heapq.heappush(retries, (due, index, attempt + 1))
+        elif retries:
+            STOP.wait(timeout)
+        if time.monotonic() - last_report >= 15:
+            summary()
+            last_report = time.monotonic()
+
+
+def run_downloads(args, rows, plan, external_store=None):
+    global SEED_CACHE
+    cache = Cache()
+    cache.failed_downloads = FailedDownloads(MIRROR)
+    cache.external = external_store
+    if external_store:
+        external_store.site_scopes = {r['domain']: r['date_scope'] for r in rows if r.get('date_scope')}
+    if args.mode == 'crawl': cache.load_scan()
+    SEED_CACHE = cache
+    save(STATE/'run.json', dict(plan, started_utc=dt.datetime.now(dt.timezone.utc).isoformat()))
+    print('Domains:', len(rows), '(input order; download only)', flush=True)
+    print('DOWNLOAD lines show request starts and outcomes, including archive indexes. Cache hits are silent.', flush=True)
+    count = 1 if args.offline else len(args.ports) if args.ports else args.workers
+    local = threading.local(); counter = iter(range(count)); assignment = threading.Lock()
+    def publish(row):
+        stage = domain_stage(row)
+        if stage.is_dir():
+            with LOCK:
+                for host in stage.iterdir():
+                    publish_stage(host, MIRROR/host.name)
+                stage.rmdir()
+
+    def run(row):
+        if STOP.is_set(): return
+        if not hasattr(local,'worker'):
+            with assignment: number = next(counter)
+            worker_class = CDXWorker if args.mode == 'cdx' else MirrorWorker
+            local.worker = worker_class(copy(args),cache,number)
+        local.worker.args.start, local.worker.args.end = row['start'], row['end']
+        try:
+            if args.skip_existing:
+                local.worker.stage = domain_stage(row)
+            if row.get('external_only'):
+                state = json.loads((STATE/'domains'/(row['domain']+'.json')).read_text())
+                state['status'] = state['primary_status']
+                state['requests'] = state['downloaded_bytes'] = 0
+            else:
+                state = local.worker.run_site(row,args.offline)
+            if external_store and not STOP.is_set():
+                local.worker.finish_external_assets(state, args.offline)
+                row['external_only'] = state['status'] == 'pending' and state['primary_status'] in ('partial', 'complete')
+            if args.skip_existing and state['status'] in ('complete', 'partial'):
+                publish(row)
+            (STATE/'errors'/(row['domain']+'.json')).unlink(missing_ok=True)
+            return state['status']
+        except Exception as error:
+            save(STATE/'errors'/(row['domain']+'.json'),dict(error=str(error),type=type(error).__name__))
+            print('SITE ERROR',row['domain'],str(error),flush=True)
+            return None
+    interrupted = False
+    def stop(signum, frame):
+        nonlocal interrupted
+        interrupted = True
+        STOP.set()
+    signal.signal(signal.SIGTERM, stop)
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=count)
+    emergency_stop = args.tor_sockets[0].parent/'stop' if args.tor_sockets else None
+    domains=[r['domain'] for r in rows]
+    try:
+        def check_stop():
+            if (STATE/'STOP').exists() or (emergency_stop and emergency_stop.exists()):
+                stop(None, None)
+            return STOP.is_set()
+
+        schedule_domains(executor, rows, run, count, 1 if args.offline else args.passes, check_stop)
+    except KeyboardInterrupt:
+        interrupted = True
+        STOP.set(); print('Stopping; downloads and pending work retained.',flush=True)
+    finally:
+        stopped_early = interrupted or STOP.is_set()
+        STOP.set()
+        executor.shutdown(wait=True,cancel_futures=True)
+        if args.skip_existing:
+            for row in rows:
+                domain = row['domain']
+                stage = domain_stage(row)
+                if stopped_early and stage.is_dir():
+                    shutil.rmtree(stage)
+                elif not stopped_early and not (STATE/'errors'/(domain+'.json')).exists():
+                    publish(row)
+        summary()
+    print('Download status:', (STATE/'status.json').read_text(), flush=True)
+    if interrupted: return 130
+    for domain in domains:
+        path = STATE/'domains'/(domain+'.json')
+        if ((STATE/'errors'/(domain+'.json')).exists() or not path.exists()
+                or json.loads(path.read_text()).get('status') != 'complete'):
+            return 1
+    return 0
+
+
+if __name__ == '__main__': sys.exit(main())
