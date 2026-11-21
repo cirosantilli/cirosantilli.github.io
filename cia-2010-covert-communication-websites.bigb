@@ -5719,6 +5719,10 @@ todaysolar.com. This might just be legit, but keeping it around just in case.
 = Hits with nearby IP hits
 {parent=IP range search}
 
+= IP range
+{synonym}
+{title2}
+
 62.22.60.49: telecom-headlines.com. UUNET in Spain. Found with: visual inspection of full <2013 DNS Census virtual host cleanup> list just before worldnewsnetworking.com. Tested viewdns.info range: 62.22.60.34 - 62.22.60.66
 * 62.22.60.33: newsperk.com. Almost certainly a hit. Stylistically perfect, rss-item. But no comms not found. Ennerving! https://web.archive.org/web/20110208070523/http://newsperk.com/[2011]. English. Egypt. news. Later legitimately reused.
 * 62.22.60.34: freeslideshow.net. Legit? Attempting to open any HTML archives leads to an infinite page load loop, e.g. https://web.archive.org/web/20101230001635/http://www.freeslideshow.net/[2010]. A subpage however exists: https://web.archive.org/web/20101230001640/http://freeslideshow.net/index_files/a.htm[] and appears legit.
@@ -7940,6 +7944,19 @@ We have dumped all the websites from <Wayback Machine> to: https://github.com/ci
 = Anonymous data source 1
 {c}
 {parent=Data sources}
+{title=November 2026}
+
+A source who has requested to remain anonymous has provided us with this incredibly amazing new passive DNS data from 2011 showing domain name to passive DNS IP mappings from the era.
+
+Their data was originally obtained back in the day by obtaining <zone files> and resolving their domains.
+
+This new data source led to the discovery of a massive number of new domains inside known IP ranges which felt highly incomplete.
+
+The data made available is present at:
+
+* https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/anon1/20110203-472-domains-a-ns.txt[472-a-ns-20110203.txt]: A and NS records for the 472 hits we had before this new source timestamped 20110203
+* https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/anon1/20110203-472-domains-a-ns.txt[472-whois.txt]: WHOIS records for the above from various dates
+* https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/anon1/a-ranges-20110203.txt[a-ranges-20110203.txt]: A records for all IPs inside known <IP ranges> +- 10 timestamped 20110203
 
 = Reverse engineering
 {parent=Methodology}
@@ -8041,7 +8058,7 @@ Some currently known URLs
 * https://clients.smart-travel-consultant.com/cgi-bin/clients.cgi
 * https://members.it-proonline.com/cgi-bin/members.cgi
 * https://members.metanewsdaily.com/cgi-bin/ABC.cgi
-* https://miembros.todosperuahora.com/cgi-bin/business.cgi
+* https://miembros.todosperuahora.com/cgi-bin/business.cg= CGIi
 * https://secure.altworldnews.com/cgi-bin/desk.cgi
 * https://secure.driversinternationalgolf.com/cgi-bin/drivers.cgi
 * https://secure.freshtechonline.com/cgi-bin/tech.cgi
@@ -8056,6 +8073,13 @@ Some currently known URLs
 * https://www.businessexchangetoday.com/cgi-bin/business.cgi
 * https://heal.conquermstoday.com (path unknown)
 If we could do a crawl search for `secure.*com/cgi-bin/*.cgi` that might be a good enough fingerprint, maybe even `*.*com/cgi-bin/*.cgi`. Edit: it is not perfect, but we kind of did it: <secure subdomain search on 2013 DNS Census>{full}.
+
+\Image[https://raw.githubusercontent.com/cirosantilli/media/master/cia-2010-covert-communication-websites/screenshots/familyhealthonline.net-arrow.jpg]
+{title=2011 <Wayback Machine> archive of https://web.archive.org/web/20110106035241/http://familyhealthonline.net/[familyhealthonline.net] indicating "FORUM" login page link}
+
+\Image[https://raw.githubusercontent.com/cirosantilli/media/master/cia-2010-covert-communication-websites/screenshots/secure.familyhealthonline.net.png]
+{title=2013 <Wayback Machine> archive of https://web.archive.org/web/20110106035241/http://familyhealthonline.net/[secure.familyhealthonline.net/cgi-bin/health.cgi]}
+{description=This is one of the few preserved CGI login pages that we have.}
 
 = CGI comms variant
 {parent=CGI comms}
@@ -8312,17 +8336,158 @@ About the backups Codex analyses:
 We have identified a few different types of JAR UIs. The underlying implementation/obfuscation details might be different across them, probably templated to mix and match, but the final UIs are the same.
 
 = JAR password-only 
+{c}
 {parent=JAR UI type}
 
+This UI style contains just a password box, no username, suggesting each domain was intended for a single agent at a time.
+
+Sample domain: https://web.archive.org/web/20110201191814/http://europeannewsflash.com/[europeannewsflash.com].
+
+Reverse engineered code: https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/comms-reverse/jar/password-only
+
+We have noticed that we don't know the <IP range> for most websites which use this UI style are, suggesting that they are possibly older and predate a massive later IP range rollout.
+
+The server endpoint for this type of comms is `/cgi-bin/*.cgi`, e.g. `http://www.europeannewsflash.com/cgi-bin/home.cgi`, except for `technologypresstoday.com` which uses `/cgi/technology.cgi`.
+
+Client code contains it's own litle <RSA public key cryptography> implementation. It uses it to establish a shared key, and encrypts further communication with <AES>. The exact same algorithm is used for <JS comms>, suggesting a shared design.
+
+\Image[https://raw.githubusercontent.com/cirosantilli/media/master/cia-2010-covert-communication-websites/screenshots/europeannewsflash.com-chromium-156-cheerpj-arrow.jpg]
+{title=2011 <Wayback Machine> archive of https://web.archive.org/web/20110201191814/http://europeannewsflash.com[europeannewsflash.com] on <Chromium> 156 with <CheerpJ> enabled and login prompt highlighted}
+{description=With <CheerpJ> extension it is possible to see the password field directly on the <Wayback Machine> without the need for the server reconstruction. The MSN Web Search going out of bounds is just some incompatibility between old web and Chromium 156. <Firefox> 158 shows it better. But the CherrpJ extension is not available on Firefox.}
+
+\Image[https://raw.githubusercontent.com/cirosantilli/media/master/cia-2010-covert-communication-websites/screenshots/europeannewsflash.com-reconstruction-comms.jpg]
+{title=<Comms reconstruction> of https://web.archive.org/web/20110201191814/http://europeannewsflash.com[europeannewsflash.com] showing the messaging interface}
+{description=
+Actually opening up the comms interface requires of course the server to reply, so this is only possible in reconstruction.
+
+There was no live refresh, you'd need to refresh the page and re-login to see your handler messages.
+}
+
+\Image[https://raw.githubusercontent.com/cirosantilli/media/master/cia-2010-covert-communication-websites/screenshots/europeannewsflash.com-reconstruction-browse.jpg]
+{title=<Comms reconstruction> of https://web.archive.org/web/20110201191814/http://europeannewsflash.com[europeannewsflash.com] showing the file selector UI}
+{description=Nice feature! Very handy to upload those top secret PDFs back to the <CIA>. Note that in our <comms reconstruction>, file upload only works if you run <CheerpJ> as the browser extension, `--cheerpj` injection does not work well for it.}
+
+\Image[https://raw.githubusercontent.com/cirosantilli/media/master/cia-2010-covert-communication-websites/screenshots/europeannewsflash.com-reconstruction-browse.jpg]
+{title=<Comms reconstruction> of https://web.archive.org/web/20110201191814/http://europeannewsflash.com[europeannewsflash.com] showing the "Upload complete" message}
+{description=This message shows up after you finish either sending a message or making a file upload.}
+
+\Image[https://raw.githubusercontent.com/cirosantilli/media/master/cia-2010-covert-communication-websites/screenshots/europeannewsflash.com-reconstruction-bad-login.jpg]
+{title=<Comms reconstruction> of https://web.archive.org/web/20110201191814/http://europeannewsflash.com[europeannewsflash.com] showing the "Bad login. Refresh the page to try again" message}
+{description=This message shows if your stupid asset puts the wrong password in the password box.}
+
 = JAR slideshow
+{c}
 {parent=JAR UI type}
+
+This UI style contains a JAR-powered image slideshow.
+
+Sample domain: https://web.archive.org/web/20110203000411/http://mynepalnews.com/[mynepalnews.com].
+
+Reverse engineered code: https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/comms-reverse/jar/slideshow
+
+The first image is present in the JAR and is accurate. Further images would have been sent from the server and have been lost to time. We have picked random-on-theme images for our <comms reconstructions> of some sites, while on the rest the server just keeps sending the same archived image so you don't see anything move.
+
+The login fields are not visible in this type of UI, and require specific sequence of keypresses to be revealed. It's a cute piece of spycraft. The sequence is as follows, hardcoded and different for each JAR:
+* click the applet with the mouse to give it focus. Focus seems to be given by default when you open the page on most cases, but can be lost if you click elsewhere.
+* enter one start character stored plaintext in the JAR
+* enter a usually short UI-reveal password. This is stored <hashed> in the JAR. But because they are so short <Codex> manged to brute-force guess many of them correctly, we maintain a list at https://github.com/cirosantilli/media/tree/master/cia-2010-covert-communication-websites/jar-activation-sequences.json[jar-activation-sequences.json].
+* one finish character stored plaintext in the JAR
+The password cannot contain the start of finish characters.
+
+Once the correct sequence is entered, the login UI opens after about 10 seconds on our default reconstruction settings. This slowness is a result of the fact that according to Codex' reverse engineering, the UI open speed is be tied to the speed at which the slideshow switches slides. The server tells the client for how long each slide should show. Therefore this speed can be configured by a server sent parameter, exposed as `--jar-slideshow-interval` on our `reconstruction.py` CLI, but our default felt like a reasonable slideshow update rate.
+
+This UI seems not to open directly on Wayback Machine even with the <CheerpJ browser extension> with due to some browser incompatibility issues which increased browser security measures.
+
+The slideshow works by the app sending POST requests to `/servlet/release` on the server each time it wants a new slide. The server then replies by sending back an `application/octet-stream` which sends back a Java-specific object serialization format as bytes. Therefore it is overwhelminly likely that this type of server was written in <Java>.
+
+The following command:
+``
+jq -r 'map(select(.sequence != "")) | group_by(.mnemonic_type)[] | (.[0].mnemonic_type | if . == "" then "unknown" else . end), (group_by([.domain, .sequence])[] | "  \((.[0].domain + (" " * 34))[:34])\(.[0].sequence)\(if length > 1 then " (\(length) captures)" else "" end)"), ""' jar-activation-sequences.json 
+``
+produces a quick list of the currently known UI reveal passwords with a classification by Codex:
+
+``
+(blank)
+  cellar-notes.com                  uknh
+  first-tee-golf.com                csi
+  hydradraco.com                    ile
+  newsandsportscentral.com          lac
+  the-news-scene.com                mar
+  world-news-online.net             adrlatlcc
+
+domain_fragment
+  golf-on-holiday.com               golf
+  half-court.net                    court
+  rastadirect.net                   rasta
+
+geometric
+  awfaoi.org                        bnm
+  dk-dcinvestment.com               oiu
+  echessnews.com                    vbg
+  inews-today.com                   zxcv
+  mynepalnews.com                   azsx
+  segomonews.com                    poki
+  sunrise-news.com                  njki
+  zafernews.com                     asd
+
+number
+  azerinews.org                     5768
+  lesummumdelafinance.com           346
+  newsintheworld-ru.com             63274
+  willtoworship.com                 0818
+
+number_pattern
+  fightwithoutrules.com             384756
+  lanoticiasdehoyelinforme.com      234
+  sixty2media.com                   135
+  stara-turistick.com               864579
+
+repeated_key
+  avoilurefixe.com                  000
+  newsandweathersource.com          sss (2 captures)
+
+word_en
+  bcenews.com                       begin
+  dayenews.com                      tree
+  everythingcricket.org             ball
+  financial-crisis-news.com         start
+  icwb-news.com                     bill
+  mynewscheck.com                   football
+  news-and-sports.com               lotus
+  newsresolution.net                start
+  ride-captain.com                  tuna
+  stickshiftnews.com                cars
+  theentertainbiz.com               airforce
+  themvconnection.com               fruit
+  whirlybirdinflight.com            helo
+
+word_es
+  surya-brahma.com                  cheque
+``
+
+The server endpoint path for this type of website is of the form `/servlet/*`, e.g. `/servlet/release` for `mynepalnews.com`.
+
+Much like for <JAR password-only>, this setup also uses public key encryption, but it instead uses <Diffie-Hellman key exchange> and then encrypt further communcation with <International Data Encryption Algorithm>.
+
+\Image[https://raw.githubusercontent.com/cirosantilli/media/master/cia-2010-covert-communication-websites/screenshots/mynepalnews.com-reconstruction-arrow.jpg]
+{title=<Comms reconstruction> of https://web.archive.org/web/20110203000411/http://mynepalnews.com/[mynepalnews.com] showing the initial Java applet slideshow image}
+
+\Image[https://raw.githubusercontent.com/cirosantilli/media/master/cia-2010-covert-communication-websites/screenshots/mynepalnews.com-reconstruction-login.jpg]
+{title=<Comms reconstruction> of https://web.archive.org/web/20110203000411/http://mynepalnews.com/[mynepalnews.com] showing the login prompt}
+{description=For this particular page, it opens after the user enters `q`, `azsx` and `p`. Codex managed to brute force reverse the `azsx` password for this one from it hash embedded in the archived JAR, so we are certain this is the actual sequence the asset would have entered. Such "geometric QWERTY keyboard mnemonics" were common.}
+
+\Image[https://raw.githubusercontent.com/cirosantilli/media/master/cia-2010-covert-communication-websites/screenshots/mynepalnews.com-reconstruction-ui.jpg]
+{title=<Comms reconstruction> of https://web.archive.org/web/20110203000411/http://mynepalnews.com/[mynepalnews.com] showing the messaging interface}
+{description=This UI style had some cute elements, such as progress meters and the font size selectors. Despite progress meters, <Codex>' reverse engineering suggests it could not live load replies, you'd still have to refresh the page and re-login to see messages.}
 
 = JAR scrolling
 {parent=JAR UI type}
 
-This is a small variant of <JAR slideshow>. Rather than a slideshow of images, it just shows one scrolling message.
+This is a small variant of <JAR slideshow>. Rather than a slideshow of images, it just shows one scrolling message. Other than that, the UI is identical: click applet, harcoded first char, hardcoded hashed password, hardcoded last char, then identical login prompt and UI opens.
 
-Other than that, the UI is identical: click applet, harcoded first char, hardcoded hashed password, hardcoded last char, identical UI opens.
+Sample domain: https://web.archive.org/web/20110125190345/http://inews-today.com/[2011].
+
+Reverse engineered code: factored out with <JAR slideshow> under: https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/comms-reverse/jar/slideshow
 
 = JAR weather
 {parent=JAR UI type}
@@ -8464,7 +8629,46 @@ Created-By: 1.5.0_12-b04 (Sun Microsystems Inc.)
 {parent=Comm type}
 
 = JavaScript reverse engineering
+{c}
 {parent=JS comms}
+
+= Codex JavaScript reverse engineering
+{parent=JavaScript reverse engineering}
+
+= JS password-only
+{c}
+{parent=Codex JavaScript reverse engineering}
+
+This is the only type of <JS comms> which we are able to properly do a usable <comms reconstruction> of, because it contains all the client UI code nicely archived. The other types, <JS polling XML> and <JS polling TXT> receive their UI from the server, so we will never know how they looked like exactly.
+
+Sample domain in English: https://web.archive.org/web/20110106000954/http://classymotors.net/[classymotors.net].
+
+Sample domain with an archived login button: https://web.archive.org/web/20110202091611/http://iranfootballsource.com/[iranfootballsource.com]. This is the only domain so far which has an archived login OK button image, here a world cup. We see from this that the button is was intended to be just an image. Other archives so far just show the `img` `alt` fallback value as text, but it is just an archival limitation.
+
+This type of JS comms uses the exact same encryption algorithm as <JAR password-only>, embedded into the JAR itself. Furthermore, it also has the same type of URL path for server endpoints `/cgi-bin/*.cgi`, e.g. `http://www.classymotors.net/cgi-bin/car_rate.cgi`. This strongly suggests a shared origin.
+
+\Image[https://raw.githubusercontent.com/cirosantilli/media/master/cia-2010-covert-communication-websites/screenshots/classymotors.net-scroll-down-arrow.jpg]
+{title=2011 <Wayback Machine> archive of https://web.archive.org/web/20110201191814/http://europeannewsflash.com[classymotors.net]}
+{description=The password field is viewble directly on the <Waback Machine> archive. The field is not present in the HTML but injected into the HTML by the archived JS. The submit button shows as "OK" because of an unarchived image asset.}
+
+\Image[https://raw.githubusercontent.com/cirosantilli/media/master/cia-2010-covert-communication-websites/screenshots/classymotors.net-reconstruction-ui.jpg]
+{title=<Comms reconstruction> of https://web.archive.org/web/20110201191814/http://europeannewsflash.com[classymotors.net]}
+{description=This UI shows up after you submit the correct password. It is is remarkably similar to the <JAR password only> UI.}
+
+= JS polling XML
+{c}
+{parent=Codex JavaScript reverse engineering}
+
+= JS polling TXT
+{c}
+{parent=Codex JavaScript reverse engineering}
+
+This is very similar to <JS polling XML>, except that it uses a more plaintext communication format.
+
+= Human JavaScript reverse engineering
+{parent=JavaScript reverse engineering}
+
+Keeping this here mostly for historical purposes. Codex just kicks ass for this.
 
 = JavaScript with SHAs
 {parent=JavaScript reverse engineering}
@@ -8838,8 +9042,9 @@ https://web.archive.org/web/20101226034643/http://newsdelivered.net/[2010]. http
 https://web.archive.org/web/20100513190714/http://latinamericanewsbeat.com/[2010]. https://web.archive.org/web/20110201000000*/http://latinamericanewsbeat.com/today.jar[JAR]. Split header.
 * https://viewdns.info/iphistory/?domain=latinamericanewsbeat.com says:
   * 184.168.221.34	United States	AS-26496-GO-DADDY-COM-LLC	2013-03-23
-  * 74.91.172.195	United States	INTERNAP-BLOCK-4	2012-11-12
-  * 76.162.90.179	United States	WINDSTREAM	2011-09-08. https://viewdns.info/reverseip/?host=76.162.90.179&t=1 says small virtual? Explored 76.162.90.174 - 76.162.90.183.
+  * 74.91.172.195	United States	INTERNAP-BLOCK-4	2012-11-1
+  * 76.162.90.179	United States	WINDSTREAM	2011-09-08. Explored 76.162.90.174 - 76.162.90.183. https://viewdns.info/reverseip/?host=76.162.90.179&t=1 Only has.
+    * fashionfr.net https://web.archive.org/web/20130716205929/http://fashionfr.net/  Welcome to the US Petabox https://dawhois.com/siteinfo/?query=fashionfr.net not found. Shame, sounds perfectly in style.
 * https://securitytrails.com/domain/latinamericanewsbeat.com/history/a
   * 74.91.172.195 Unified Layer 2011-09-11 (14 years)	2011-11-02 (13 years)	2 months
   * 76.162.90.179 Amazon.com, Inc. 2008-09-01 (17 years)	2008-11-18 (16 years)	3 months
