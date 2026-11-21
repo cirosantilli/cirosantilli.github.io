@@ -1,16 +1,9 @@
 #!/usr/bin/env python3
 """Download archived websites by listing CDX captures or crawling a replayed homepage.
 
-Captures are saved as HOST/TIMESTAMP/PATH under the output directory.
-
-Some necessary output metadata goes to a meta.json file.
-
-Wayback machine is slow and flaky, and this script aims to be highly resilient. One main
+Wayback Machine is slow and flaky, and this script aims to be highly resilient. One main
 design goal is that if you stop and rerun the script it picks up from where you left off
 quickly and without missing anything.
-
-The script also records clearly any failed download attempts so that those can be retried
-later.
 """
 import argparse
 import calendar
@@ -92,17 +85,26 @@ def save(path, value):
     temp.replace(path)
 
 
-def read_failure_statuses(metadata, path, migrate):
+def read_failure_statuses(metadata, path, migrate, reviewed):
     """Extract unresolved URL entries while preserving any saved capture metadata."""
+    reviewed.clear()
     if 'failed_urls' not in metadata and 'missing_urls' not in metadata:
         statuses = {}
         for url, entry in list(metadata.items()):
             if not url.startswith(('https://', 'http://')) or not isinstance(entry, dict) or 'status' not in entry:
                 continue
             status = entry.pop('status')
-            if status not in ('missing', 'failed'):
+            # Reviewed outcomes retain their specific reason in the manifest.
+            # Only the prefix determines whether another transfer is needed.
+            group = status.split('-', 1)[0] if isinstance(status, str) else ''
+            if group not in ('missing', 'failed', 'recovered') and status != 'petabox':
                 raise ValueError(f'Invalid status for {url} in {path}')
-            statuses[url] = 'retry' if status == 'failed' else 'missing'
+            if status != group or group == 'recovered' or 'statusNotes' in entry:
+                reviewed[url] = {'status': status}
+                if 'statusNotes' in entry:
+                    reviewed[url]['statusNotes'] = entry.pop('statusNotes')
+            if group != 'recovered':
+                statuses[url] = 'retry' if group == 'failed' else group
             if not entry:
                 del metadata[url]
         return statuses
@@ -123,10 +125,12 @@ def read_failure_statuses(metadata, path, migrate):
     return {**dict.fromkeys(failed, 'retry'), **dict.fromkeys(missing, 'missing')}
 
 
-def with_failure_entries(metadata, statuses):
+def with_failure_entries(metadata, statuses, reviewed):
     entries = dict(metadata)
     for url, status in statuses.items():
-        entries[url] = {**entries.get(url, {}), 'status': 'failed' if status == 'retry' else 'missing'}
+        entries[url] = {**entries.get(url, {}), 'status': 'failed' if status == 'retry' else status}
+    for url, details in reviewed.items():
+        entries[url] = {**entries.get(url, {}), **details}
     return dict(sorted(entries.items()))
 
 
@@ -139,6 +143,7 @@ class FailedDownloads:
         self.lock_path = root / '.wayback-machine-download' / 'meta.lock'
         self.lock_path.parent.mkdir(parents=True, exist_ok=True)
         self.version = None
+        self.reviewed = {}
         self.update()
 
     def migrate(self, urls):
@@ -168,12 +173,14 @@ class FailedDownloads:
             if version is None or version != self.version:
                 self.meta = json.loads(self.path.read_text()) if version is not None else {}
                 changed = version is None or 'failed_urls' in self.meta or 'missing_urls' in self.meta
-                self.statuses = read_failure_statuses(self.meta, self.path, self.migrate)
+                self.statuses = read_failure_statuses(self.meta, self.path, self.migrate, self.reviewed)
                 self.version = version
             urls = self.statuses
             if url is not None:
                 entry = self.meta.get(url, {})
                 if status == 'empty':
+                    if self.reviewed.pop(url, None) is not None:
+                        changed = True
                     if entry.get('empty') is not True:
                         self.meta[url] = {**entry, 'empty': True}
                         changed = True
@@ -186,6 +193,7 @@ class FailedDownloads:
                         del self.meta[url]
                     changed = True
             if url is not None and urls.get(url) != status:
+                self.reviewed.pop(url, None)
                 if status is None:
                     del urls[url]
                 else:
@@ -193,7 +201,7 @@ class FailedDownloads:
                 changed = True
             if changed:
                 self.version = None
-                save(self.path, with_failure_entries(self.meta, urls))
+                save(self.path, with_failure_entries(self.meta, urls, self.reviewed))
                 stat = self.path.stat()
                 self.version = (stat.st_ino, stat.st_mtime_ns)
 
@@ -205,9 +213,14 @@ class FailedDownloads:
 
 
 def archive_error(data):
-    title=re.search(rb'<title[^>]*>(.*?)</title>',data[:16384],re.I|re.S)
-    head=(title[1] if title else b'')+data[:1200]
-    return bool(re.search(rb'Welcome to the US Petabox|Wayback Machine.*has not archived|This URL has been excluded from the Wayback Machine|<title>Wayback Machine</title>',head,re.I|re.S))
+    """Classify Wayback placeholder pages, including ones replayed with HTTP 200."""
+    title = re.search(rb'<title\b[^>]*>(.*?)</title>', data[:16384], re.I | re.S)
+    if title and title[1].strip().lower() == b'welcome to the us petabox':
+        return 'petabox'
+    head = (title[1] if title else b'') + data[:1200]
+    if re.search(rb'Wayback Machine.*has not archived|This URL has been excluded from the Wayback Machine|<title>Wayback Machine</title>', head, re.I | re.S):
+        return 'failed'
+    return None
 
 
 def key(value):
@@ -484,8 +497,27 @@ def seed_for(row):
     return url, anchor, None
 
 
+class Unavailable(Exception):
+    status = 'missing'
+
+
 class CaptureMissing(FileNotFoundError):
     """Wayback confirmed that it has no response for this replay URL."""
+    status = 'missing'
+
+
+class PetaboxCapture(CaptureMissing, Unavailable):
+    status = 'petabox'
+
+    def __init__(self):
+        super().__init__('Wayback replayed the US Petabox landing page')
+
+
+def check_local_petabox(path):
+    # Earlier runs could publish the landing page as an ordinary HTTP 200 capture.
+    with path.open('rb') as stream:
+        if archive_error(stream.read(16384)) == 'petabox':
+            raise PetaboxCapture()
 
 
 class DeferredFetch(requests.RequestException):
@@ -1313,6 +1345,7 @@ class ExternalArchive:
         self.uses_dirty = False
         self.last_manifest_write = 0.0
         self.failure_statuses = {}
+        self.reviewed = {}
         self.manifest = self.load_manifest()
         self.locations = {}
         self.legacy = {}
@@ -1358,7 +1391,7 @@ class ExternalArchive:
             self.uses_dirty = 'missing_urls' in saved or 'failed_urls' in saved
             if not self.uses_dirty and any(not key.startswith(('http://', 'https://')) for key in saved):
                 saved['failed_urls'] = []  # Early path indexes stored outcomes only in SQLite.
-            self.failure_statuses = read_failure_statuses(saved, self.manifest_path, self.migrate_failures)
+            self.failure_statuses = read_failure_statuses(saved, self.manifest_path, self.migrate_failures, self.reviewed)
             rows = {}
             for key, entry in saved.items():
                 replay = asset_replay_parts(key)
@@ -1469,7 +1502,7 @@ class ExternalArchive:
             captures[url].append(compact_capture(path, row))
         # Redirects can give the same request more than one saved destination.
         stored = {url: rows[0] if len(rows) == 1 else {'captures': rows} for url, rows in captures.items()}
-        stored = with_failure_entries(stored, self.failure_statuses)
+        stored = with_failure_entries(stored, self.failure_statuses, self.reviewed)
         atomic_write(self.manifest_path, (json.dumps(stored, indent=2, sort_keys=True) + '\n').encode())
         self.uses_dirty = False
         self.last_manifest_write = time.monotonic()
@@ -1494,10 +1527,6 @@ class ExternalArchive:
 
 
 class Transient(Exception):
-    pass
-
-
-class Unavailable(Exception):
     pass
 
 
@@ -1559,10 +1588,12 @@ class CaptureLookup:
         candidates, errors = self.cdx_nearest(url, stamp)
         # Identity replay can still find a capture when CDX is unavailable, or
         # when only the archived redirect/revisit record can be replayed.
+        petabox = None
         for capture, original in dict.fromkeys(candidates + [(stamp, url)]):
             try:
                 saved = cached(original, capture)
                 if saved is not None:
+                    check_local_petabox(saved['path'])
                     return (saved['capture'], saved['original_url'], saved['wayback_url'],
                             saved['content_type'], saved['path'])
                 fetched, headers, body = self.request(capture_url(capture, original), self.max_bytes)
@@ -1581,6 +1612,8 @@ class CaptureLookup:
                     raise Transient('Empty response without a capture header')
                 mime = response_type(headers.get('Content-Type', ''), final, kind, prefix)
                 return capture, final, fetched, mime, body
+            except PetaboxCapture as error:
+                petabox = error
             except Unavailable:
                 continue
             except (Transient, ValueError, TypeError) as error:
@@ -1588,6 +1621,8 @@ class CaptureLookup:
         if errors:
             reason = '; '.join(dict.fromkeys(map(str, errors)))
             raise Transient(reason)
+        if petabox is not None:
+            raise petabox
         raise Unavailable('No usable Wayback response')
 
 
@@ -1785,6 +1820,7 @@ class AssetStore:
             urls = self.archive.failure_statuses
             if urls.get(url) == status:
                 return
+            self.archive.reviewed.pop(url, None)
             if status is None:
                 del urls[url]
             else:
@@ -1931,12 +1967,19 @@ class AssetStore:
             with self.lock:
                 saved = self.archive.files.get(self.archive.root / detail) if status == 'saved' else None
                 saved = saved or self.archive.nearest(url, anchor, established_only=True)
-                known_missing = self.archive.failure_statuses.get(requested) == 'missing'
+                prior_status = self.archive.failure_statuses.get(requested)
             try:
+                if saved and saved['path'].is_file():
+                    try:
+                        check_local_petabox(saved['path'])
+                    except PetaboxCapture:
+                        saved = None  # Another indexed capture may still be usable.
                 if saved is None or not saved['path'].is_file():
-                    if known_missing:
+                    if prior_status in ('missing', 'petabox'):
                         if status == 'missing':
                             return None
+                        if prior_status == 'petabox':
+                            raise PetaboxCapture()
                         raise Unavailable('Previously checked: no usable Wayback response')
                     if offline:
                         raise Transient('External capture missing from offline cache')
@@ -1960,7 +2003,7 @@ class AssetStore:
                               saved['content_type'], external=True)
                 status, detail = 'saved', str(saved['path'].relative_to(self.archive.root))
             except Unavailable as error:
-                status, detail = 'missing', str(error)
+                status, detail = error.status, str(error)
             except Transient as error:
                 status, detail = 'retry', str(error)
             except (DeferredFetch, LimitReached):
@@ -1968,8 +2011,9 @@ class AssetStore:
                     self.record_failure(requested, 'retry')
                 raise
             with self.lock, self.db:
+                job_status = 'missing' if status == 'petabox' else status
                 self.db.execute('UPDATE jobs SET status=?, detail=? WHERE site=? AND url=? AND anchor=?',
-                                (status, detail, site, url, anchor))
+                                (job_status, detail, site, url, anchor))
                 self.db.execute('UPDATE mirror_asset_queue SET expanded=? WHERE id=?', (status == 'saved', job_id))
                 if status == 'saved':
                     self.archive.update_job_uses(detail, site, url, anchor)
@@ -2022,7 +2066,7 @@ class MirrorWorker:
         try:
             yield
         except (OSError, ValueError) as error:
-            self.record_download(url, 'missing' if isinstance(error, CaptureMissing) else 'retry', offline)
+            self.record_download(url, error.status if isinstance(error, CaptureMissing) else 'retry', offline)
             raise
         else:
             self.record_download(url, None)
@@ -2167,15 +2211,23 @@ class MirrorWorker:
                                     start=getattr(self.args, 'start', None), end=getattr(self.args, 'end', None))
             if cached: return cached
         url = 'https://web.archive.org/web/'+capture+'id_/'+item['url']
-        if self.cache.failed_downloads and self.cache.failed_downloads.status(url) == 'missing':
-            raise CaptureMissing('Previously checked: no archived response')
+        if self.cache.failed_downloads:
+            prior_status = self.cache.failed_downloads.status(url)
+            if prior_status == 'petabox':
+                raise PetaboxCapture()
+            if prior_status == 'missing':
+                raise CaptureMissing('Previously checked: no archived response')
         seen = set()
         for _ in range(6):
             if url in seen: raise ValueError('redirect loop')
             seen.add(url)
             status, headers, data, path, meta = self.request(url,state)
             if status == 200:
-                if archive_error(data):raise DeferredFetch('Wayback infrastructure/error page, not an original site capture')
+                error = archive_error(data)
+                if error == 'petabox':
+                    raise PetaboxCapture()
+                if error:
+                    raise DeferredFetch('Wayback infrastructure/error page, not an original site capture')
                 parts = replay_parts(url,headers)
                 if not parts: raise ValueError('No actual capture timestamp')
                 record = dict(url=parts[1],capture=parts[0],path=str(path),metadata=str(meta),source='Wayback download')
@@ -2183,12 +2235,17 @@ class MirrorWorker:
                     self.cache.add(parts[1],parts[0],path,str(meta),'Wayback download')
                 return record
             if status in (301,302,303,307,308):
-                location = next((v for k,v in headers.items() if k.lower()=='location'),'')
-                url = urljoin(url,location)
+                headers = requests.structures.CaseInsensitiveDict(headers)
+                url = urljoin(url, headers.get('Location', ''))
                 if not url.startswith('https://web.archive.org/'):
                     # HTTP Wayback redirects may be upgraded; never follow a live target.
                     if url.startswith('http://web.archive.org/'): url='https:'+url[5:]
                     else: raise ValueError('Redirect leaves Wayback: '+url)
+                if item.get('exact'):
+                    target = replay_parts(url)
+                    if (target and target[0] != capture and same_resource(item['url'], target[1])
+                            and headers.get('X-Archive-Redirect-Reason') == 'found capture at ' + target[0]):
+                        raise CaptureMissing(f"Exact capture {capture} unavailable: Wayback selected {target[0]} for {target[1]}")
                 continue
             if status in (404,410): raise CaptureMissing('Not archived: HTTP '+str(status))
             raise DeferredFetch(f'Archive access failed: HTTP {status}', retry_in_pass=False)
@@ -2373,6 +2430,7 @@ class MirrorWorker:
                 if item['role']=='frame' and item['depth']>3:
                     item.update(status='limited',reason='frame nesting limit');continue
                 requested = capture_url(item.get('capture') or state['anchor'], item['url'])
+                unavailable_status = 'missing'
                 try:
                     if offline:
                         record=self.cache.get(item['url'],state['anchor'],start=start,end=end)
@@ -2409,6 +2467,7 @@ class MirrorWorker:
                     except (OSError,ValueError,TypeError) as error:
                         item['expanded']=False;item['expansion_error']=str(error)
                 except CaptureMissing as error:
+                    unavailable_status = error.status
                     item.update(status='unavailable',reason=str(error))
                     parsed=urlsplit(item['url'])
                     if item['role']=='homepage' and not parsed.hostname.startswith('www.'):
@@ -2417,7 +2476,7 @@ class MirrorWorker:
                 except DeferredFetch as error:item.update(status='deferred',reason=str(error))
                 except (ValueError,OSError) as error:item.update(status='limited',reason=str(error))
                 finally:
-                    outcomes = {'saved': None, 'deferred': 'retry', 'unavailable': 'missing', 'limited': 'retry'}
+                    outcomes = {'saved': None, 'deferred': 'retry', 'unavailable': unavailable_status, 'limited': 'retry'}
                     if item['status'] in outcomes:
                         self.record_download(requested, outcomes[item['status']], offline)
                     save(state_path,state)
@@ -2455,20 +2514,23 @@ class MirrorWorker:
         destination = self.working_path(published_path)
         store = getattr(self.cache, 'external', None)
         if destination.is_file():
+            check_local_petabox(destination)
             if store:
                 store.discover(state['domain'], original, stamp, destination, source_path=published_path)
             return destination
-        if result is None and offline:
+        if result is not None:
+            check_local_petabox(Path(result['path']))
+        elif offline:
             result = self.cache.get(original, stamp, max_days=0)
             if result is None:
                 raise DeferredFetch('Capture missing from offline cache')
-        elif result is None:
-            result = self.fetch(record, state)
+        else:
+            result = self.fetch(dict(record, exact=True), state)
+        if result['capture'] != stamp and same_resource(original, result['url']):
+            # Wayback's nearest-date replay can also switch between bare and www hosts.
+            raise CaptureMissing(f"Exact capture {stamp} unavailable: Wayback replayed {result['capture']} for {result['url']}")
         if result['url'] != original:
             raise DeferredFetch(f"Replay resolved to {result['capture']} {result['url']}")
-        if result['capture'] != stamp:
-            # A successful nearest-date replay does not supply this exact CDX capture.
-            raise CaptureMissing(f"Exact capture {stamp} unavailable: Wayback replayed {result['capture']} for {original}")
         source = Path(result['path'])
         size = source.stat().st_size
         if size > self.args.max_file_bytes or state['bytes'] + size > self.args.max_bytes:
@@ -2572,7 +2634,7 @@ class MirrorWorker:
                 return
             item_key = stamp + ' ' + original if self.args.mode == 'cdx' else original
             item = state['items'].get(item_key)
-            if status == 'missing':
+            if status in ('missing', 'petabox'):
                 if self.args.mode == 'cdx':
                     item = state['items'].setdefault(item_key, dict(url=original, role='capture', capture=stamp))
                     item['status'] = 'unavailable'
@@ -2582,6 +2644,13 @@ class MirrorWorker:
             if listed or self.args.mode == 'cdx':
                 destination = self.capture_destination(original, stamp)
                 if self.working_path(destination).is_file():
+                    try:
+                        check_local_petabox(self.working_path(destination))
+                    except PetaboxCapture as error:
+                        self.record_download(requested, error.status)
+                        if item:
+                            item.update(status='unavailable', reason=str(error))
+                        return
                     self.record_download(requested, None)
                     if self.args.mode == 'cdx':
                         state['items'].pop(item_key, None)
@@ -2668,7 +2737,10 @@ class MirrorWorker:
                     continue
                 if status in (404, 410, 451):
                     raise Unavailable(f'HTTP {status}')
-                if status != 200 or archive_error(read_body(path, 16384)):
+                error = archive_error(read_body(path, 16384)) if status == 200 else 'failed'
+                if error == 'petabox':
+                    raise PetaboxCapture()
+                if error:
                     raise Transient(f'Unusable Wayback response (HTTP {status})')
                 return url, headers, path
             raise Transient('Wayback redirect limit')
@@ -2972,13 +3044,58 @@ def domain_rows(entries):
     return rows
 
 
+CLI_EPILOG = """\
+Captures are saved as HOST/TIMESTAMP/PATH under the output directory.
+
+Some necessary output metadata goes to a meta.json file.
+
+The script also records clearly any failed download attempts so that those can be retried
+later. A replay of the US Petabox landing page is recorded as "petabox" and skipped like "missing".
+
+meta.json status glossary
+
+  Eligible for --failed-only
+    failed                      Download failed for an unspecified reason.
+    failed-cdx-unavailable      The Wayback capture index lookup failed.
+    failed-http-201             Replay returned an unexpected HTTP 201 Created.
+    failed-http-400             Replay returned HTTP 400 Bad Request.
+    failed-http-403             Replay returned HTTP 403 Forbidden.
+    failed-http-500             Replay returned HTTP 500 Internal Server Error.
+    failed-invalid-gzip         Replay advertised gzip but sent invalid gzip data.
+
+  Unavailable captures skipped on later runs
+    missing                     No usable capture was found.
+    missing-other-timestamp     Wayback selected a different capture date.
+    missing-http-404            Replay returned HTTP 404 Not Found.
+    missing-http-410            Replay returned HTTP 410 Gone.
+    missing-html-for-image      An image request returned an HTML page.
+    missing-html-for-script     A script request returned an HTML page.
+    missing-lookup-only         Lookup found no usable capture. Only the lookup
+                                outcome was retained.
+    petabox                     Replay returned the US Petabox landing page.
+
+  Recovered captures excluded from retries
+    recovered                   The capture was recovered.
+    recovered-im_               Wayback image replay (im_) supplied bytes
+                                matching the capture's CDX digest.
+    recovered-short-read        Fewer bytes arrived than advertised, but the
+                                received bytes matched the CDX digest.
+    recovered-identical-capture Another capture supplied identical bytes,
+                                verified against the requested CDX digest.
+
+  An "empty": true flag marks a successful CDX query with zero captures.
+  Future runs skip that query. statusNotes gives per-URL details when available.
+
+Examples
+  %(prog)s domains.txt --from 2010 --to 2012
+  %(prog)s --mode crawl --timestamp 20200101000000 example.org
+  Use --no-skip-existing when resuming a partial domain."""
+
+
 def main():
     global BASE, STATE, MIRROR, DUMP, RATE_DIR, SEED_CACHE, ANCHOR
-    parser = argparse.ArgumentParser(description=__doc__, epilog=(
-        'Examples: %(prog)s domains.txt --from 2010 --to 2012; '
-        '%(prog)s --mode crawl --timestamp 20200101000000 example.org. '
-        'Use --no-skip-existing when resuming a partial domain.'
-    ))
+    parser = argparse.ArgumentParser(description=__doc__, epilog=CLI_EPILOG,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     control_only = any(flag in sys.argv[1:] for flag in ('--tor-kill', '--setup-tor-control'))
     parser.add_argument('domains', nargs='*' if control_only else '+', metavar='DOMAIN_OR_FILE',
                         help='Domains, homepage URLs, or domain list files (text, TSV, or JSON)')
