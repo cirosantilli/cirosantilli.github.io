@@ -2,7 +2,15 @@
 """Download archived websites by listing CDX captures or crawling a replayed homepage.
 
 Captures are saved as HOST/TIMESTAMP/PATH under the output directory.
-No downloaded script, applet or HTML is executed. No live site is fetched.
+
+Some necessary output metadata goes to a meta.json file.
+
+Wayback machine is slow and flaky, and this script aims to be highly resilient. One main
+design goal is that if you stop and rerun the script it picks up from where you left off
+quickly and without missing anything.
+
+The script also records clearly any failed download attempts so that those can be retried
+later.
 """
 import argparse
 import calendar
@@ -38,7 +46,7 @@ import re
 import threading
 import time
 from types import SimpleNamespace
-from urllib.parse import urljoin, urlsplit, urlunsplit, urlencode, unquote, unquote_plus, quote
+from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit, urlencode, unquote, unquote_plus, quote
 from weakref import WeakValueDictionary
 
 import requests
@@ -49,6 +57,7 @@ MIRROR = BASE / 'site-mirrors'
 DUMP = None
 RATE_DIR = None
 HTTP_COOLDOWN_SECONDS = 300
+NETWORK_RECHECK_SECONDS = 15
 SEED_CACHE = None
 ANCHOR = dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d%H%M%S')
 LOCK = threading.RLock()
@@ -357,6 +366,7 @@ def cdx_dates(start, end):
 class Cache:
     def __init__(self):
         self.failed_downloads = None
+        self.network = NetworkAvailability()
         self.urls = {}
         self.dump_hosts = set()
         self.lock = threading.RLock()
@@ -485,8 +495,93 @@ class DeferredFetch(requests.RequestException):
         self.timeout_seconds = timeout_seconds
 
 
+class NetworkOutage(Exception):
+    def __init__(self, reason, recovered):
+        super().__init__(reason)
+        self.recovered = recovered
+
+
+def has_network_route():
+    # UDP connect selects a local route without sending a packet or resolving a name.
+    for family, address in ((socket.AF_INET, '192.0.2.1'), (socket.AF_INET6, '2001:db8::1')):
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as sock:
+                sock.connect((address, 443))
+            return True
+        except OSError as error:
+            if error.errno not in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN,
+                                   errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL):
+                return True  # An inconclusive route check must not stall the queue.
+    return False
+
+
+def local_network_outage(error, via_tor):
+    if via_tor:
+        # A single unhealthy exit or a stopped local proxy is not a laptop outage.
+        if not isinstance(error, DeferredFetch) or not str(error).startswith(('curl ', 'Tor curl subprocess timeout')):
+            return None
+    elif not isinstance(error, (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError)):
+        return None
+    if not has_network_route():
+        return NetworkOutage('no network route', has_network_route)
+    if via_tor:
+        return None  # Leave DNS on the Tor circuit.
+    # requests wraps urllib3's resolver error inside a MaxRetryError.
+    causes = [error]
+    seen = set()
+    hostname = 'web.archive.org'
+    while causes:
+        cause = causes.pop()
+        if not isinstance(cause, BaseException) or id(cause) in seen:
+            continue
+        seen.add(id(cause))
+        hostname = getattr(cause, '_host', None) or hostname
+        if isinstance(cause, socket.gaierror) and cause.errno == socket.EAI_AGAIN:
+            def dns_recovered():
+                try:
+                    socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)
+                    return True
+                except socket.gaierror as error:
+                    # A definitive DNS reply ends the local outage. The request
+                    # can then report a permanent lookup error normally.
+                    return error.errno != socket.EAI_AGAIN
+            return NetworkOutage(f'temporary DNS failure for {hostname}', dns_recovered)
+        causes.extend((cause.__context__, cause.__cause__, getattr(cause, 'reason', None), *cause.args))
+    return None
+
+
+class NetworkAvailability:
+    def __init__(self):
+        self.condition = threading.Condition()
+        self.paused = False
+
+    def wait(self):
+        with self.condition:
+            while self.paused and not STOP.is_set():
+                self.condition.wait(0.5)
+
+    def recover(self, outage):
+        with self.condition:
+            if self.paused:
+                return  # The request loop waits for the worker already checking connectivity.
+            self.paused = True
+        try:
+            report(f'Network paused: {outage}. Checking every {NETWORK_RECHECK_SECONDS}s.')
+            while not STOP.wait(NETWORK_RECHECK_SECONDS):
+                if outage.recovered():
+                    report('Network available again; resuming interrupted requests.')
+                    break
+        finally:
+            with self.condition:
+                self.paused = False
+                self.condition.notify_all()
+
+
 class RateGate:
     """Shared start spacing; independent cooldowns for Tor SOCKS ports."""
+    # Workers sharing a folder check this under the same rate.lock.
+    _reported_direct_cooldowns = {}
+
     def __init__(self, folder, interval, stop=None):
         self.folder = Path(folder)
         self.interval = interval
@@ -512,8 +607,14 @@ class RateGate:
                 interval = self.interval
                 if str(port).startswith('managed-') and now < state.get('managed_slow_until', 0):
                     interval = max(interval, state['managed_interval'])
+                cooldown = (state.get('cooldowns', {}).get(str(port), 0) if port is not None
+                            else state.get('cooldown_until', 0))
+                if port is None and now < cooldown and self._reported_direct_cooldowns.get(self.folder) != cooldown:
+                    until = dt.datetime.fromtimestamp(cooldown, dt.timezone.utc)
+                    report(f'HTTP cooldown: {math.ceil(cooldown - now)}s remaining (until {until:%Y-%m-%d %H:%M:%S} UTC)')
+                    self._reported_direct_cooldowns[self.folder] = cooldown
                 deadline = max(state.get('last_start', 0) + interval,
-                               state.get('cooldowns', {}).get(str(port), 0) if port is not None else state.get('cooldown_until', 0),
+                               cooldown,
                                state.get('cooldowns', {}).get('managed', 0) if str(port).startswith('managed-') else 0,
                                state.get('ports', {}).get(str(port), 0) + (15 if port is not None else 0))
                 if now < deadline:
@@ -1885,7 +1986,11 @@ class MirrorWorker:
         self.stage = None
         self.root = STATE/'workers'/str(number)
         self.root.mkdir(parents=True, exist_ok=True)
-        self.gate = tor.RateGate(RATE_DIR or BASE/'tor-top', args.interval, stop=lambda: STOP.is_set() or (STATE/'STOP').exists())
+        def stop_before_transfer():
+            # A different worker can detect an outage while this one waits for its rate slot.
+            cache.network.wait()
+            return STOP.is_set() or (STATE/'STOP').exists()
+        self.gate = tor.RateGate(RATE_DIR or BASE/'tor-top', args.interval, stop=stop_before_transfer)
         self.port = args.ports[number] if args.ports else None
         sockets = getattr(args, 'tor_sockets', None)
         endpoint = sockets[number % len(sockets)] if sockets else None
@@ -1923,6 +2028,14 @@ class MirrorWorker:
             self.record_download(url, None)
 
     def request(self, url, state, max_bytes=None):
+        while True:
+            self.cache.network.wait()
+            try:
+                return self._request_once(url, state, max_bytes)
+            except NetworkOutage as outage:
+                self.cache.network.recover(outage)
+
+    def _request_once(self, url, state, max_bytes):
         if (STATE/'STOP').exists():STOP.set()
         if STOP.is_set(): raise DeferredFetch('Stopped')
         if state['requests'] >= self.args.max_requests: raise ValueError('network request limit')
@@ -1985,6 +2098,11 @@ class MirrorWorker:
             raise DeferredFetch('Stopped while waiting for rate limit') from error
         except requests.RequestException as error:
             meta['error'] = str(error)
+            outage = local_network_outage(error, self.port)
+            if outage:
+                state['requests'] -= 1  # Preserve the request budget for the retry after reconnection.
+                outcome = 'network offline'
+                raise outage from error
             if isinstance(error,requests.exceptions.ProxyError):
                 outcome = 'proxy error'
                 STOP.set()
@@ -2319,9 +2437,8 @@ class MirrorWorker:
                          'partial' if counts['unavailable'] or counts['limited'] or counts['out_of_period'] or state.get('reference_limit') or state['index']['status']=='limited' else 'complete')
         state['updated_utc']=dt.datetime.now(dt.timezone.utc).isoformat()
 
-    def download_capture(self, original, stamp, state, offline, result=None):
-        record = dict(url=original, capture=stamp)
-        destination = mirror_path(record)
+    def capture_destination(self, original, stamp):
+        destination = mirror_path(dict(url=original, capture=stamp))
         # Ruby dumps used foo/index.html for extensionless URLs. Leave room
         # for a capture of foo/bar at the same timestamp.
         parts = urlsplit(original)
@@ -2330,8 +2447,12 @@ class MirrorWorker:
             destination = destination / 'index.html'
         if not destination.resolve().is_relative_to(MIRROR):
             raise ValueError('Mirror path escapes root')
-        published_path = destination
-        destination = self.working_path(destination)
+        return destination
+
+    def download_capture(self, original, stamp, state, offline, result=None):
+        record = dict(url=original, capture=stamp)
+        published_path = self.capture_destination(original, stamp)
+        destination = self.working_path(published_path)
         store = getattr(self.cache, 'external', None)
         if destination.is_file():
             if store:
@@ -2343,8 +2464,11 @@ class MirrorWorker:
                 raise DeferredFetch('Capture missing from offline cache')
         elif result is None:
             result = self.fetch(record, state)
-        if result['capture'] != stamp or result['url'] != original:
+        if result['url'] != original:
             raise DeferredFetch(f"Replay resolved to {result['capture']} {result['url']}")
+        if result['capture'] != stamp:
+            # A successful nearest-date replay does not supply this exact CDX capture.
+            raise CaptureMissing(f"Exact capture {stamp} unavailable: Wayback replayed {result['capture']} for {original}")
         source = Path(result['path'])
         size = source.stat().st_size
         if size > self.args.max_file_bytes or state['bytes'] + size > self.args.max_bytes:
@@ -2377,8 +2501,46 @@ class MirrorWorker:
             store.discover(state['domain'], original, stamp, destination, mime, source_path=published_path)
         return destination
 
-    def retry_captures(self, row, urls):
-        """Repair individual replay URLs without listing the domain again."""
+    def retry_index(self, row, index_url, state, repair):
+        """Keep the failed seed until every discovered capture has a file or a recorded outcome."""
+        url = index_url
+        completed = {}
+        while not STOP.is_set():
+            if url in completed:
+                raise DeferredFetch('Repeated CDX resume key')
+            params = dict(parse_qsl(urlsplit(url).query))
+            try:
+                with self.cdx_lookup(row['domain']):
+                    status, _, body, _, _ = self.request(url, state)
+                    if status != 200:
+                        raise DeferredFetch(f'CDX returned HTTP {status}')
+                    captures, cursor = parse_cdx_page(body, params['fl'].split(','))
+            except (OSError, ValueError):
+                if not STOP.is_set():
+                    self.record_download(url, 'retry')
+                    for previous, outcome in completed.items():
+                        self.record_download(previous, outcome)
+                raise
+            for stamp, raw in captures:
+                original = normalize(raw, raw)
+                if (original and family(urlsplit(original).hostname, row['domain'])
+                        and in_date_range(stamp, row['start'], row['end'])):
+                    repair(capture_url(stamp, original), stamp, original, listed=True)
+            completed[url] = 'empty' if not captures and not cursor and 'resumeKey' not in params else None
+            if not cursor:
+                if not STOP.is_set():
+                    for previous, outcome in completed.items():
+                        self.record_download(previous, outcome)
+                    if (self.args.mode == 'cdx' and params.get('url') == row['domain']
+                            and params.get('matchType') == 'domain' and 'collapse' not in params
+                            and params.get('from') == row['start'] and params.get('to') == row['end']):
+                        state['index_complete'] = True
+                        state.pop('reason', None)
+                return
+            params['resumeKey'] = unquote_plus(cursor)
+            url = url.split('?', 1)[0] + '?' + urlencode(params)
+
+    def retry_captures(self, row, urls, indexes=()):
         domain = row['domain']
         checkpoint = STATE/'domains'/(domain + '.json')
         saved = json.loads(checkpoint.read_text()) if checkpoint.exists() else {}
@@ -2395,18 +2557,46 @@ class MirrorWorker:
         if external:
             with external.lock:
                 last_job = external.db.execute('SELECT COALESCE(MAX(id),0) FROM mirror_asset_queue').fetchone()[0]
-        for requested, stamp, original in urls:
-            if STOP.is_set() or state['files'] >= self.args.max_files or state['requests'] >= self.args.max_requests:
-                ok = False
-                break
-            if self.cache.failed_downloads.status(requested) != 'retry':
-                continue
+        attempted = set()
+        stage = domain_stage(row) if self.args.failed_only else None
+        staged_root = stage if stage and stage.is_dir() else None
+
+        def repair(requested, stamp, original, listed=False):
+            nonlocal ok
+            if STOP.is_set():
+                raise InterruptedError('Stop requested during repair')
+            if requested in attempted:
+                return
+            status = self.cache.failed_downloads.status(requested)
+            if not listed and status != 'retry':
+                return
             item_key = stamp + ' ' + original if self.args.mode == 'cdx' else original
             item = state['items'].get(item_key)
+            if status == 'missing':
+                if self.args.mode == 'cdx':
+                    item = state['items'].setdefault(item_key, dict(url=original, role='capture', capture=stamp))
+                    item['status'] = 'unavailable'
+                    item.setdefault('reason', 'Previously checked: no archived response')
+                return
+            local_result = None
+            if listed or self.args.mode == 'cdx':
+                destination = self.capture_destination(original, stamp)
+                if self.working_path(destination).is_file():
+                    self.record_download(requested, None)
+                    if self.args.mode == 'cdx':
+                        state['items'].pop(item_key, None)
+                    return
+                if staged_root:
+                    staged = staged_root / destination.relative_to(MIRROR)
+                    if staged.is_file() and staged.resolve().is_relative_to(staged_root):
+                        local_result = dict(url=original, capture=stamp, path=str(staged))
+            if state['files'] >= self.args.max_files or state['requests'] >= self.args.max_requests or state['downloaded_bytes'] >= self.args.max_bytes:
+                raise LimitReached('Repair reached the configured download limit')
+            attempted.add(requested)
             try:
                 with self.track_download(requested):
-                    if self.args.mode == 'cdx':
-                        path = self.download_capture(original, stamp, state, False)
+                    if listed or self.args.mode == 'cdx':
+                        path = self.download_capture(original, stamp, state, False, result=local_result)
                     else:
                         record = self.fetch_in_range(dict(url=original, capture=stamp), state, row['start'], row['end'])
                         if not in_date_range(record['capture'], row['start'], row['end']):
@@ -2425,18 +2615,34 @@ class MirrorWorker:
                     if item and self.args.mode == 'cdx':
                         del state['items'][item_key]
             except (ValueError, OSError) as error:
-                ok = False
+                if not isinstance(error, CaptureMissing):
+                    ok = False
+                if listed and self.args.mode == 'cdx':
+                    item = state['items'].setdefault(item_key, dict(url=original, role='capture', capture=stamp))
                 if item:
                     item.update(status='unavailable' if isinstance(error, CaptureMissing) else 'deferred', reason=str(error))
+        try:
+            for index_url in indexes:
+                if self.cache.failed_downloads.status(index_url) == 'retry':
+                    try:
+                        self.retry_index(row, index_url, state, repair)
+                    except (OSError, ValueError) as error:
+                        report(f'CDX repair: {error}')
+                        ok = False
+            for requested, stamp, original in urls:
+                repair(requested, stamp, original)
+        except (LimitReached, InterruptedError) as error:
+            report(f'{domain}: {error}')
+            ok = False
         if self.args.mode == 'cdx' and state.get('index_complete'):
             outcomes = {i['status'] for i in state['items'].values()}
             state['status'] = 'pending' if 'deferred' in outcomes else 'partial' if outcomes else 'complete'
         elif self.args.mode == 'crawl' and 'index' in state:
             self.finish_crawl(state)
         if self.cache.external:
-            self.finish_external_assets(state, False, retry_after_id=last_job)
-            ok = ok and not any(state['external_assets'].get(key) for key in ('pending', 'retry'))
-        elif same_scope:
+            assets_ok = self.finish_external_assets(state, False, retry_after_id=last_job)
+            ok = ok and assets_ok
+        elif same_scope or (not saved and state.get('index_complete')):
             save(checkpoint, state)
         return ok
 
@@ -2471,6 +2677,7 @@ class MirrorWorker:
         state['primary_status'] = state['status']
         files, size = state['files'], state['bytes']
         limited = False
+        repaired = True
         for job in store.jobs(site, unfinished=retry_after_id is not None):
             if STOP.is_set():
                 break
@@ -2485,6 +2692,7 @@ class MirrorWorker:
             try:
                 path = store.resolve(site, job, lookup, offline)
             except DeferredFetch:
+                repaired = False
                 break
             except LimitReached as error:
                 state['reason'] = str(error)
@@ -2493,6 +2701,8 @@ class MirrorWorker:
             if path:
                 files += 1
                 size += path.stat().st_size
+            elif retry_after_id is not None and store.archive.failure_statuses.get(capture_url(job[2], job[1])) == 'retry':
+                repaired = False
         counts = state['external_assets'] = store.outcome(site)
         if self.args.download_external_assets_only:
             state.update(files=files, bytes=size)
@@ -2504,6 +2714,7 @@ class MirrorWorker:
         elif counts.get('missing') and state['status'] == 'complete':
             state['status'] = 'partial'
         save(STATE/'domains'/(site+'.json'), state)
+        return repaired and not limited and not STOP.is_set()
 
 
 class CDXWorker(MirrorWorker):
@@ -2630,14 +2841,15 @@ def local_capture_urls(row):
     return urls
 
 
-def parse_cdx_page(body):
+def parse_cdx_page(body, fields=None):
+    fields = fields or ['timestamp', 'original']
     try:
         data = json.loads(body)
     except ValueError as error:
         raise DeferredFetch('Invalid JSON from CDX') from error
     if data == []:
         return [], None
-    if not isinstance(data, list) or data[:1] != [['timestamp', 'original']]:
+    if not isinstance(data, list) or data[:1] != [fields] or fields[:2] != ['timestamp', 'original']:
         raise DeferredFetch('Missing CDX field header')
     rows = data[1:]
     cursor = None
@@ -2647,10 +2859,10 @@ def parse_cdx_page(body):
             raise DeferredFetch('Invalid CDX resume key')
         rows, cursor = rows[:-2], tail[0]
     for row in rows:
-        if (not isinstance(row, list) or len(row) != 2 or not all(isinstance(x, str) for x in row)
+        if (not isinstance(row, list) or len(row) != len(fields) or not all(isinstance(x, str) for x in row)
                 or not re.fullmatch(r'\d{14}', row[0]) or not row[1].startswith(('http://', 'https://'))):
             raise DeferredFetch('Invalid CDX capture row')
-    return rows, cursor
+    return (rows if len(fields) == 2 else [row[:2] for row in rows]), cursor
 
 
 def date_bound(value, end=False):
@@ -2770,6 +2982,8 @@ def main():
     control_only = any(flag in sys.argv[1:] for flag in ('--tor-kill', '--setup-tor-control'))
     parser.add_argument('domains', nargs='*' if control_only else '+', metavar='DOMAIN_OR_FILE',
                         help='Domains, homepage URLs, or domain list files (text, TSV, or JSON)')
+    parser.add_argument('--sort', action='store_true',
+                        help='Queue domains alphabetically (default: input order)')
     parser.add_argument('--mode', choices=['cdx','crawl'], default='cdx',
                         help='List captures in CDX (default), or crawl links from a homepage')
     parser.add_argument('--skip-file', type=Path, metavar='JSON',
@@ -2779,6 +2993,8 @@ def main():
                         help='Skip existing domain directories (default). Use --no-skip-existing to fill gaps.')
     parser.add_argument('--retry-failed', action=argparse.BooleanOptionalAction, default=True,
                         help='Finish with one retry pass for failed replay URLs, including skipped domains (default: on)')
+    parser.add_argument('--failed-only', action='store_true',
+                        help='Retry failed URLs from meta.json. Fetch new captures from recovered CDX pages and skip known missing URLs.')
     parser.add_argument('--output', '-o', type=Path, help='Mirror root (default: current directory)')
     assets = parser.add_mutually_exclusive_group()
     assets.add_argument('--download-external-assets', type=Path, metavar='OUTPATH',
@@ -2814,6 +3030,8 @@ def main():
                         help='Inclusive first capture date (year, month, day, or 14-digit UTC timestamp); default: no lower bound')
     parser.add_argument('--to', '--last-year', '-t', dest='end', metavar='DATE', help='Inclusive last capture date; default: no upper bound')
     args = parser.parse_intermixed_args()
+    if args.failed_only and (args.offline or not args.retry_failed):
+        parser.error('--failed-only requires online retries')
     if not math.isfinite(args.http_cooldown_seconds) or args.http_cooldown_seconds < 0:
         parser.error('--http-cooldown-seconds must be finite and non-negative')
     for name, bound in [('max_files',200), ('max_requests',300), ('max_bytes',50*1024*1024),
@@ -2860,6 +3078,8 @@ def main():
         for row in rows:
             unique.setdefault(row['domain'], row)
         rows = list(unique.values())
+        if args.sort:
+            rows.sort(key=lambda row: row['domain'])
         rules = read_skip_file(args.skip_file) if args.skip_file else {}
         for row in rows:
             host = row['domain']
@@ -2915,7 +3135,9 @@ def main():
         rows = [r for r in rows if r['domain'] not in excluded]
     selected_rows = rows
     skipped = []
-    if args.skip_existing:
+    if args.failed_only:
+        rows = []  # All selected domains remain eligible for repair, regardless of existing directories.
+    elif args.skip_existing:
         hosts = {p.name.lower().removeprefix('www.').removesuffix(':80').removesuffix(':443')
                  for p in MIRROR.iterdir() if p.is_dir()} if MIRROR.is_dir() else set()
         for row in rows:
@@ -2936,6 +3158,9 @@ def main():
     settings = {k: str(v) if isinstance(v,Path) else v for k,v in vars(args).items()}
     plan = dict(options=settings, domains=len(rows), skipped_existing=len(skipped),
                 first_domains=[r['domain'] for r in rows[:10]], output=str(MIRROR), state=str(STATE))
+    if args.failed_only:
+        plan.update(eligible_domains=len(selected_rows))
+        del plan['domains'], plan['first_domains']
     if args.skip_file:
         plan.update(domain_date_windows=windows, skipped_by_date=skipped_dates)
     if args.plan:
@@ -2950,6 +3175,9 @@ def main():
     retry_at_end = args.retry_failed and not args.offline
     if not rows and not (retry_at_end and selected_rows and (
             (MIRROR/'meta.json').exists() or external_root and (external_root/'meta.json').exists())):
+        if args.failed_only:
+            print('No failed URLs in the selected domains and date ranges.')
+            return
         if not skipped: return
         print(f'All {len(skipped)} input domains already exist in the mirror.')
         return
@@ -2988,11 +3216,12 @@ def main():
             cache.external = store
             if store:
                 store.site_scopes = {r['domain']: r['date_scope'] for r in selected_rows if r.get('date_scope')}
-            if not rows and not final_retry_jobs(selected_rows, cache):
-                print('No failed capture URLs in the selected domains and date ranges.')
+            repair_jobs = final_retry_jobs(selected_rows, cache, args.failed_only) if not rows else None
+            if not rows and not repair_jobs:
+                print('No failed URLs in the selected domains and date ranges.')
                 return
             args.tor_sockets = stack.enter_context(managed_tor(args.tor)) if args.tor and not args.offline else []
-            return run_downloads(args, rows, plan, cache, selected_rows)
+            return run_downloads(args, rows, plan, cache, selected_rows, repair_jobs)
     except (KeyboardInterrupt, InterruptedError):
         return 130
     except RuntimeError as error:
@@ -3037,33 +3266,46 @@ def schedule_domains(executor, rows, run, workers, attempts, check_stop, retry_d
             last_report = time.monotonic()
 
 
-def final_retry_jobs(selected_rows, cache):
+def final_retry_jobs(selected_rows, cache, include_indexes=False):
     retry_urls = defaultdict(list)
+    indexes = defaultdict(list)
     if cache.failed_downloads:
         cache.failed_downloads.update()
         by_specificity = sorted(selected_rows, key=lambda row: -len(row['domain']))
         for url, status in cache.failed_downloads.statuses.items():
-            capture = asset_replay_parts(url) if status == 'retry' else None
-            if not capture:
+            if status != 'retry':
                 continue
-            stamp, original = capture
-            host = urlsplit(original).hostname or ''
-            row = next((r for r in by_specificity if family(host, r['domain'])), None)
-            if row and in_date_range(stamp, row['start'], row['end']):
-                retry_urls[row['domain']].append((url, stamp, original))
+            capture = asset_replay_parts(url)
+            if capture:
+                stamp, original = capture
+                host = urlsplit(original).hostname or ''
+                row = next((r for r in by_specificity if family(host, r['domain'])), None)
+                if row and in_date_range(stamp, row['start'], row['end']):
+                    retry_urls[row['domain']].append((url, stamp, original))
+            elif include_indexes and url.startswith('https://web.archive.org/cdx/search/cdx?'):
+                params = dict(parse_qsl(urlsplit(url).query))
+                target = params.get('url', '')
+                host = urlsplit(target if '://' in target else '//' + target).hostname or ''
+                row = next((r for r in by_specificity if family(host, r['domain'])), None)
+                if (row and (not row['start'] or params.get('from', '') >= row['start'])
+                        and (not row['end'] or params.get('to', '9') <= row['end'])):
+                    indexes[row['domain']].append(url)
     external_sites = cache.external.sites_with_failed_assets(selected_rows) if cache.external else set()
-    return [(row, retry_urls[row['domain']]) for row in selected_rows
-            if row['domain'] in retry_urls or row['domain'] in external_sites]
+    return [(row, retry_urls[row['domain']], indexes[row['domain']]) for row in selected_rows
+            if row['domain'] in retry_urls or row['domain'] in indexes or row['domain'] in external_sites]
 
 
-def run_downloads(args, rows, plan, cache, selected_rows):
+def run_downloads(args, rows, plan, cache, selected_rows, repair_jobs=None):
     global SEED_CACHE
     external_store = cache.external
     if args.mode == 'crawl' and not args.download_external_assets_only: cache.load_scan()
     SEED_CACHE = cache
     save(STATE/'run.json', dict(plan, started_utc=dt.datetime.now(dt.timezone.utc).isoformat()))
-    print('Domains:', len(rows), '(input order; download only)', flush=True)
-    print('DOWNLOAD lines show request starts and outcomes, including archive indexes. Cache hits are silent.', flush=True)
+    if args.failed_only:
+        print('Failed URL repair:', len(repair_jobs), 'domain(s)', flush=True)
+    else:
+        order = 'alphabetical order' if args.sort else 'input order'
+        print('Domains:', len(rows), f'({order}; download only)', flush=True)
     count = 1 if args.offline else len(args.ports) if args.ports else args.workers
     local = threading.local(); counter = iter(range(count)); assignment = threading.Lock()
     def publish(row):
@@ -3083,6 +3325,7 @@ def run_downloads(args, rows, plan, cache, selected_rows):
         return local.worker
 
     def run(row):
+        cache.network.wait()
         if STOP.is_set(): return
         worker_for(row)
         try:
@@ -3135,20 +3378,25 @@ def run_downloads(args, rows, plan, cache, selected_rows):
 
         schedule_domains(executor, rows, run, count, 1 if args.offline else args.passes, check_stop)
         if args.retry_failed and not args.offline and not check_stop():
-            repair = final_retry_jobs(selected_rows, cache)
+            repair = repair_jobs if repair_jobs is not None else final_retry_jobs(selected_rows, cache)
             def retry(job):
-                row, urls = job
+                row, urls, indexes = job
                 if check_stop():
                     return False
                 worker = worker_for(row)
                 # In-progress domains keep their staging area; published files can be repaired directly.
                 stage = domain_stage(row)
-                worker.stage = stage if args.skip_existing and stage.is_dir() else None
-                return worker.retry_captures(row, urls)
+                worker.stage = stage if args.skip_existing and not args.failed_only and stage.is_dir() else None
+                return worker.retry_captures(row, urls, indexes)
             if repair:
-                report(f'Final capture retry: {len(repair)} domain(s)')
-                for result in executor.map(retry, repair):
-                    retries_ok = result and retries_ok
+                if not args.failed_only:
+                    report(f'Final capture retry: {len(repair)} domain(s)')
+                pending = {executor.submit(retry, job) for job in repair}
+                while pending and not check_stop():
+                    done, pending = concurrent.futures.wait(pending, timeout=1,
+                                                          return_when=concurrent.futures.FIRST_COMPLETED)
+                    for future in done:
+                        retries_ok = future.result() and retries_ok
 
     except KeyboardInterrupt:
         interrupted = True
