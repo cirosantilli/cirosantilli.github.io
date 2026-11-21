@@ -120,6 +120,23 @@ def infer_capture(parts):
     return url, CAPTURE_TYPES.get(Path(name).suffix.lower())
 
 
+def manifest_paths(entries):
+    """Yield local capture paths for URL-keyed and older path-keyed manifests."""
+    for key, entry in entries.items():
+        if not key.startswith(('http://', 'https://')):
+            yield key, entry
+            continue
+        match = re.fullmatch(r'https?://web\.archive\.org/web/(\d{14})id_/(https?://.+)', key)
+        if not match or not isinstance(entry, dict):
+            continue
+        stamp, requested = match.groups()
+        for row in entry.get('captures', [entry]):
+            relative = row.get('path')
+            if not isinstance(relative, str) or Path(relative).parts[1:2] != (stamp,):
+                continue
+            yield relative, {**row, 'original_url': row.get('original_url', requested), 'request_url': requested}
+
+
 class Archive:
     def __init__(self, roots):
         self.roots = list(dict.fromkeys(p.resolve() for p in roots))
@@ -167,7 +184,7 @@ class Archive:
                 entries = {}
             if not isinstance(entries, dict):
                 entries = {}
-            for relative, row in entries.items():
+            for relative, row in sorted(manifest_paths(entries), key=lambda pair: pair[0]):
                 parts = Path(relative).parts
                 if len(parts) < 3 or not STAMP.fullmatch(parts[1]):
                     continue

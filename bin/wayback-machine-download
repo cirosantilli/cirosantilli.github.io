@@ -6,10 +6,11 @@ No downloaded script, applet or HTML is executed. No live site is fetched.
 """
 import argparse
 import calendar
-from collections import deque
+from collections import defaultdict, deque
 from copy import copy
 import concurrent.futures
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 import csv
 import datetime as dt
 import email.utils
@@ -18,15 +19,17 @@ import filecmp
 import fcntl
 import hashlib
 import heapq
-import importlib.util
+from html import unescape
 from html.parser import HTMLParser
 import json
+import math
 import mimetypes
 import os
 import select
 import signal
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -36,6 +39,8 @@ import threading
 import time
 from types import SimpleNamespace
 from urllib.parse import urljoin, urlsplit, urlunsplit, urlencode, unquote, unquote_plus, quote
+from weakref import WeakValueDictionary
+
 import requests
 
 BASE = Path.cwd()
@@ -45,11 +50,11 @@ DUMP = None
 RATE_DIR = None
 HTTP_COOLDOWN_SECONDS = 300
 SEED_CACHE = None
-assets = None  # Loaded only when the separate external archive is requested.
 ANCHOR = dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d%H%M%S')
 LOCK = threading.RLock()
 STOP = threading.Event()
 OUTPUT_LOCK = threading.Lock()
+EXTERNAL_REFERRER = ContextVar('external_referrer', default=None)
 ASSET_EXT = re.compile(r'\.(?:css|js|mjs|jpe?g|png|gif|webp|svg|ico|bmp|woff2?|ttf|eot|otf|jar|class|swf)(?:$|[?;])', re.I)
 PAGE_EXT = re.compile(r'\.(?:html?|php\d?|asp[x]?|jsp|shtml)(?:$|[?;])', re.I)
 
@@ -65,6 +70,8 @@ def report_download(url, port=None, outcome=None, elapsed=None):
         fields.append(str(outcome) if elapsed is None else f'{outcome} {elapsed:.1f}s')
     if port is not None:
         fields.append(f"tor: {str(port).removeprefix('managed-')}")
+    if referrer := EXTERNAL_REFERRER.get():
+        fields.append(f'external: {referrer}')
     suffix = f" ({', '.join(fields)})" if fields else ''
     report(f'DOWNLOAD {url}{suffix}')
 
@@ -76,17 +83,70 @@ def save(path, value):
     temp.replace(path)
 
 
+def read_failure_statuses(metadata, path, migrate):
+    """Extract unresolved URL entries while preserving any saved capture metadata."""
+    if 'failed_urls' not in metadata and 'missing_urls' not in metadata:
+        statuses = {}
+        for url, entry in list(metadata.items()):
+            if not url.startswith(('https://', 'http://')) or not isinstance(entry, dict) or 'status' not in entry:
+                continue
+            status = entry.pop('status')
+            if status not in ('missing', 'failed'):
+                raise ValueError(f'Invalid status for {url} in {path}')
+            statuses[url] = 'retry' if status == 'failed' else 'missing'
+            if not entry:
+                del metadata[url]
+        return statuses
+    failed = metadata.pop('failed_urls', [])
+    if 'missing_urls' not in metadata and isinstance(failed, dict):
+        if all(status in ('missing', 'retry') for status in failed.values()):
+            return failed
+        raise ValueError(f'Invalid failed_urls in {path}')
+    if not isinstance(failed, list) or not all(isinstance(url, str) for url in failed):
+        raise ValueError(f'Invalid failed_urls in {path}')
+    if 'missing_urls' not in metadata:
+        return migrate(failed)
+    missing = metadata.pop('missing_urls')
+    if not isinstance(missing, list) or not all(isinstance(url, str) for url in missing):
+        raise ValueError(f'Invalid missing_urls in {path}')
+    if not set(failed).isdisjoint(missing):
+        raise ValueError(f'Overlapping failed_urls and missing_urls in {path}')
+    return {**dict.fromkeys(failed, 'retry'), **dict.fromkeys(missing, 'missing')}
+
+
+def with_failure_entries(metadata, statuses):
+    entries = dict(metadata)
+    for url, status in statuses.items():
+        entries[url] = {**entries.get(url, {}), 'status': 'failed' if status == 'retry' else 'missing'}
+    return dict(sorted(entries.items()))
+
+
 class FailedDownloads:
     """Unresolved Wayback URLs shared by all runs writing to this mirror."""
 
-    def __init__(self, root):
+    def __init__(self, root, checkpoint_dir=None):
         self.path = root / 'meta.json'
+        self.checkpoint_dir = checkpoint_dir
         self.lock_path = root / '.wayback-machine-download' / 'meta.lock'
         self.lock_path.parent.mkdir(parents=True, exist_ok=True)
         self.version = None
         self.update()
 
-    def update(self, url=None, failed=False):
+    def migrate(self, urls):
+        statuses = dict.fromkeys(urls, 'retry')
+        if statuses and self.checkpoint_dir:
+            for path in self.checkpoint_dir.glob('domains/*.json'):
+                state = json.loads(path.read_text())
+                for item in state.get('items', {}).values():
+                    if item.get('reason') not in ('Not archived: HTTP 404', 'Not archived: HTTP 410'):
+                        continue
+                    stamp = item.get('capture') or state.get('anchor')
+                    requested = capture_url(stamp, item['url'])
+                    if requested in statuses:
+                        statuses[requested] = 'missing'
+        return statuses
+
+    def update(self, url=None, status=None):
         # A different date range or work directory can have its own controller.
         with self.lock_path.open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -95,25 +155,44 @@ class FailedDownloads:
                 version = (stat.st_ino, stat.st_mtime_ns)
             except FileNotFoundError:
                 version = None
+            changed = False
             if version is None or version != self.version:
                 self.meta = json.loads(self.path.read_text()) if version is not None else {}
-                urls = self.meta.get('failed_urls', [])
-                if not isinstance(urls, list) or not all(isinstance(item, str) for item in urls):
-                    raise ValueError(f'Invalid failed_urls in {self.path}')
-                self.urls = set(urls)
+                changed = version is None or 'failed_urls' in self.meta or 'missing_urls' in self.meta
+                self.statuses = read_failure_statuses(self.meta, self.path, self.migrate)
                 self.version = version
-            if url is not None and (url in self.urls) != failed:
-                if failed:
-                    self.urls.add(url)
+            urls = self.statuses
+            if url is not None:
+                entry = self.meta.get(url, {})
+                if status == 'empty':
+                    if entry.get('empty') is not True:
+                        self.meta[url] = {**entry, 'empty': True}
+                        changed = True
+                    status = None  # A verified empty index resolves any earlier failure.
+                elif entry.get('empty') is True:
+                    if status is not None:
+                        return  # A concurrent failed request cannot invalidate a successful lookup.
+                    del entry['empty']
+                    if not entry:
+                        del self.meta[url]
+                    changed = True
+            if url is not None and urls.get(url) != status:
+                if status is None:
+                    del urls[url]
                 else:
-                    self.urls.remove(url)
-            elif 'failed_urls' in self.meta:
-                return
-            self.meta['failed_urls'] = sorted(self.urls)
-            self.version = None
-            save(self.path, self.meta)
-            stat = self.path.stat()
-            self.version = (stat.st_ino, stat.st_mtime_ns)
+                    urls[url] = status
+                changed = True
+            if changed:
+                self.version = None
+                save(self.path, with_failure_entries(self.meta, urls))
+                stat = self.path.stat()
+                self.version = (stat.st_ino, stat.st_mtime_ns)
+
+    def status(self, url):
+        self.update()  # Reload changes made by other controllers.
+        if self.meta.get(url, {}).get('empty') is True:
+            return 'empty'
+        return self.statuses.get(url)
 
 
 def archive_error(data):
@@ -393,6 +472,10 @@ def seed_for(row):
                     if archive_error(source.read(16384)): continue
                 return record['url'], record['capture'], str(path)
     return url, anchor, None
+
+
+class CaptureMissing(FileNotFoundError):
+    """Wayback confirmed that it has no response for this replay URL."""
 
 
 class DeferredFetch(requests.RequestException):
@@ -718,10 +801,11 @@ def managed_tor(count):
 
 
 class TorSession:
-    def __init__(self, module, port, gate):
+    def __init__(self, module, port, gate, http_cooldown_seconds=HTTP_COOLDOWN_SECONDS):
         self.module = module
         self.port = port
         self.gate = gate
+        self.http_cooldown_seconds = http_cooldown_seconds
         endpoint = getattr(module, 'SOCKS_SOCKET', None)
         self.control_dir = Path(endpoint).parent if endpoint else getattr(module, 'TOR_CONFIG_DIR', Path.home() / 'etc/tor')
         self.proxy = ('socks5h://localhost' + quote(str(endpoint)) if endpoint
@@ -812,7 +896,7 @@ class TorSession:
                     except (ValueError, TypeError, AttributeError):
                         seconds = None
                 managed = bool(getattr(self.module, 'SOCKS_SOCKET', None))
-                delay = max(HTTP_COOLDOWN_SECONDS, seconds or 0)
+                delay = max(self.http_cooldown_seconds, seconds or 0)
                 if status == 429 and managed and seconds is None:
                     interval = self.gate.throttle_managed_worker(self.port, delay)
                     report(f'TOR {self.port}: HTTP 429; worker pause {delay:g}s, pool spacing {interval:g}s.')
@@ -887,10 +971,917 @@ def publish_stage(source, destination):
         source.unlink()
 
 
+# External capture parsing and storage.
+WAYBACK = 'https://web.archive.org'
+STAMP = re.compile(r'\d{14}')
+REPLAY = re.compile(r'/web/(\d{14})[a-z_]*/(https?://.*)', re.I)
+BASE_HREF = re.compile(r'''<base\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))''', re.I)
+CSS_URL = re.compile(r'''url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*?))\s*\)|@import\s+["']([^"']+)["']''', re.I)
+CSS_TOKEN = re.compile(r'/\*.*?\*/|' + CSS_URL.pattern, re.I | re.S)
+SCRIPT_URL = re.compile(r'''["']((?:https?:)?//[^"'\s<>]+?\.(?:css|m?js|png|gif|jpe?g|svg|webp|ico|swf|jar)(?:\?[^"'\s<>]*)?)["']''', re.I)
+DOCUMENT_WRITE = re.compile(
+    r"""\bdocument\s*\.\s*write(?:ln)?\s*\(\s*(?P<literal>'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")\s*\)""",
+    re.S,
+)
+JS_ESCAPE = re.compile(r"\\(u\{[0-9A-Fa-f]{1,6}\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|\r\n|.)", re.S)
+HTML_START = re.compile(rb'^\s*(?:<\?xml[^>]*>\s*)?(?:<!doctype\s+html|<html|<head|<body|<frameset)\b', re.I)
+SIDECAR = '.external.json'
+MANIFEST = 'meta.json'
+LEGACY_INDEXES = ('external-captures.json', 'map.json')
+NAME_LIMIT = 255
+QUERY_SEPARATOR = '%3F'
+WINDOWS_DEVICE = re.compile(r'(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9]|LPT[1-9])(?:\.|$)', re.I)
+HTML_SUFFIXES = {'.html', '.htm', '.xhtml', '.shtml', '.php', '.asp', '.aspx', '.jsp', '.svg'}
+CAPTURE_TYPES = {
+    '.css': 'text/css', '.gif': 'image/gif', '.htm': 'text/html', '.html': 'text/html',
+    '.jpeg': 'image/jpeg', '.jpg': 'image/jpeg', '.js': 'application/javascript',
+    '.mjs': 'application/javascript', '.png': 'image/png', '.svg': 'image/svg+xml',
+    '.webp': 'image/webp',
+}
+QUEUE_STATE = 'tmp.external-resources.sqlite3'
+
+
+def instant(stamp):
+    return dt.datetime.strptime(stamp, '%Y%m%d%H%M%S').replace(tzinfo=dt.timezone.utc)
+
+
+def asset_replay_parts(url):
+    parsed = urlsplit(url)
+    if parsed.hostname != 'web.archive.org':
+        return None
+    path = parsed.path + ('?' + parsed.query if parsed.query else '')
+    match = REPLAY.fullmatch(path)
+    return match.groups() if match else None
+
+
+def normalize_asset_url(value, base=''):
+    value = value.strip()
+    if not value or value.startswith('#'):
+        return None
+    try:
+        joined = urljoin(base, value)
+        archived = asset_replay_parts(joined)
+        parsed = urlsplit(archived[1] if archived else joined)
+        host = parsed.hostname
+        if parsed.scheme not in ('http', 'https') or not host or parsed.username or parsed.password:
+            return None
+        host = host.rstrip('.').encode('idna').decode().lower()
+        if not re.fullmatch(r'[a-z0-9][a-z0-9.-]*', host) or host == 'web.archive.org':
+            return None
+        port = parsed.port
+    except (ValueError, UnicodeError):
+        return None
+    netloc = host + (f':{port}' if port and port != {'http': 80, 'https': 443}[parsed.scheme] else '')
+    path = quote(parsed.path or '/', safe="/%:@!$&'()*+,;=-._~")
+    query = quote(parsed.query, safe="/%?:@!$&'()*+,;=-._~[]")
+    return urlunsplit((parsed.scheme, netloc, path, query, ''))
+
+
+def same_host(a, b):
+    return a.removeprefix('www.') == b.removeprefix('www.')
+
+
+def same_resource(a, b):
+    a, b = urlsplit(a), urlsplit(b)
+    return (same_host(a.netloc, b.netloc) and a.path == b.path and a.query == b.query)
+
+
+def capture_url(stamp, url):
+    return f'{WAYBACK}/web/{stamp}id_/{url}'
+
+
+def css_urls(text, base, visit):
+    for match in CSS_TOKEN.finditer(text):
+        for group, value in enumerate(match.groups(), 1):
+            if value is not None:
+                value = re.sub(r'\\([0-9a-fA-F]{1,6})\s?|\\(.)',
+                               lambda m: chr(int(m[1], 16)) if m[1] and 0 < int(m[1], 16) <= 0x10ffff
+                               else m[2] or '\ufffd', value)
+                imported = group == 4 or text[max(0, match.start()-32):match.start()].rstrip().lower().endswith('@import')
+                visit(value, base, 'css' if imported else 'asset')
+                break
+
+
+def script_urls(text, base, visit):
+    for match in SCRIPT_URL.finditer(text):
+        url = match[1]
+        suffix = Path(url.partition('?')[0]).suffix.lower()
+        visit(url, base, {'.css': 'css', '.js': 'script', '.mjs': 'script'}.get(suffix, 'asset'))
+    controls = {'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\v', '0': '\0'}
+
+    def unescape_js(match):
+        escaped = match[1]
+        if escaped.startswith(('u', 'x')) and len(escaped) > 1:
+            value = int(escaped[1:].strip('{}'), 16)
+            return chr(value) if value <= 0x10ffff else match[0]
+        return '' if escaped in ('\r', '\n', '\r\n') else controls.get(escaped, escaped)
+
+    for match in DOCUMENT_WRITE.finditer(text):
+        markup = JS_ESCAPE.sub(unescape_js, match['literal'][1:-1])
+        if '<' in markup:
+            Markup(markup, base, visit)
+
+
+class Markup(HTMLParser):
+    """Visit embedded resource URLs without executing scripts or following links."""
+
+    def __init__(self, text, base, visit):
+        super().__init__()
+        self.visit = visit
+        match = BASE_HREF.search(text)
+        if match:
+            href = next(value for value in match.groups() if value is not None)
+            base = normalize_asset_url(unescape(href), base) or base
+        self.base = self.codebase = base
+        self.raw_tag = None
+        self.feed(text)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        a = {k: v or '' for k, v in attrs}
+        if tag in ('style', 'script'):
+            self.raw_tag = tag
+        if tag in ('object', 'applet'):
+            self.codebase = urljoin(self.base, a['codebase'].rstrip('/') + '/') if a.get('codebase') else self.base
+            for url in a.get('archive', '').split(','):
+                self.visit(url, self.codebase, 'asset')
+            if tag == 'object' or not a.get('archive'):
+                self.visit(a.get('data' if tag == 'object' else 'code', ''), self.codebase, 'asset')
+        if tag == 'param' and a.get('name', '').lower() in ('movie', 'src', 'url', 'archive', 'cabbase', 'filename'):
+            self.visit(a.get('value', ''), self.codebase, 'asset')
+        kinds = {'script':'script', 'iframe':'html', 'frame':'html', 'img':'image', 'input':'image',
+                 'embed':'asset', 'audio':'asset', 'video':'asset', 'source':'asset', 'track':'asset'}
+        if tag in kinds and 'src' in a:
+            self.visit(a['src'], self.base, kinds[tag])
+        for name in ('background', 'poster', 'lowsrc', 'dynsrc', 'data-src', 'data-original', 'data-lazy-src'):
+            if name in a:
+                self.visit(a[name], self.base, 'image')
+        if tag in ('image', 'use'):
+            self.visit(a.get('href') or a.get('xlink:href', ''), self.base, 'image')
+        if tag == 'link' and 'href' in a:
+            rel = set(a.get('rel', '').lower().split())
+            if 'stylesheet' in rel:
+                self.visit(a['href'], self.base, 'css')
+            elif rel & {'icon', 'preload', 'modulepreload'}:
+                self.visit(a['href'], self.base, {'style':'css', 'script':'script', 'image':'image'}.get(a.get('as'), 'asset'))
+            elif 'alternate' in rel and a.get('type') in ('application/rss+xml', 'application/atom+xml'):
+                self.visit(a['href'], self.base, 'xml')
+        if tag in ('img', 'source', 'link'):
+            srcset = a.get('srcset') or a.get('imagesrcset', '')
+            pos = 0
+            while pos < len(srcset):
+                match = re.match(r'[\s,]*([^\s]+)', srcset[pos:])
+                if not match:
+                    break
+                token = match[1]
+                self.visit(token.rstrip(','), self.base, 'image')
+                pos += match.end()
+                if not token.endswith(','):
+                    comma = srcset.find(',', pos)
+                    pos = len(srcset) if comma < 0 else comma + 1
+        if tag == 'iframe' and a.get('srcdoc'):
+            Markup(a['srcdoc'], self.base, self.visit)
+        if 'style' in a:
+            css_urls(a['style'], self.base, self.visit)
+
+    def handle_endtag(self, tag):
+        if tag == self.raw_tag:
+            self.raw_tag = None
+        if tag in ('object', 'applet'):
+            self.codebase = self.base
+
+    def handle_data(self, data):
+        if self.raw_tag == 'style':
+            css_urls(data, self.base, self.visit)
+        elif self.raw_tag == 'script':
+            script_urls(data, self.base, self.visit)
+
+
+def decode_text(data, mime=''):
+    charset = re.search(r'charset\s*=\s*["\']?([\w-]+)', mime, re.I)
+    if not charset:
+        charset = re.search(rb'charset\s*=\s*["\']?([\w-]+)', data[:4096], re.I)
+    encoding = charset[1] if charset else None
+    if isinstance(encoding, bytes):
+        encoding = encoding.decode('ascii')
+    for name in ('utf-8-sig' if data.startswith(b'\xef\xbb\xbf') else encoding, 'utf-8', 'windows-1252'):
+        if name:
+            try:
+                return data.decode(name)
+            except (UnicodeError, LookupError):
+                pass
+    return data.decode('windows-1252', errors='replace')
+
+
+def inferred_url(relative):
+    host, _, *components = Path(relative).parts
+    name, separator, query = components[-1].partition(QUERY_SEPARATOR)
+    components[-1] = name
+    path = '/'.join('' if part == '%00' else part for part in components)
+    return normalize_asset_url(f'http://{host}/{path}' + ('?' + query if separator else ''))
+
+
+def inferred_type(relative):
+    name = Path(relative).name.partition(QUERY_SEPARATOR)[0]
+    return CAPTURE_TYPES.get(Path(name).suffix.lower())
+
+
+def compact_capture(relative, row):
+    original = row['original_url']
+    stored = {'path': relative, 'used-by': row.get('used-by', [])}
+    if original != row.get('request_url', original):
+        stored['original_url'] = original
+    if row['content_type'] != inferred_type(relative):
+        stored['content_type'] = row['content_type']
+    if 'items' in row:  # Curated feeds have reconstruction bindings and pinned bytes.
+        stored.update({key: row[key] for key in ('items', 'site', 'sha256')})
+        if row.get('wayback_url', capture_url(row['capture'], original)) != capture_url(row['capture'], original):
+            stored['wayback_url'] = row['wayback_url']
+    return stored
+
+
+class ExternalArchive:
+    """Index loose response bodies by their requested and final full URLs."""
+
+    def __init__(self, root, db=None):
+        self.root = root.resolve()
+        self.db = db
+        self.records = defaultdict(list)
+        self.files = {}
+        self.manifest_path = self.root / MANIFEST
+        self.uses_dirty = False
+        self.last_manifest_write = 0.0
+        self.failure_statuses = {}
+        self.manifest = self.load_manifest()
+        self.locations = {}
+        self.legacy = {}
+        for relative, row in self.manifest.items():
+            path = self.root / relative
+            self.add(path, row)
+            self.locations[capture_key(row)] = path
+        for sidecar in sorted(self.root.glob(f'*/*/*{SIDECAR}')):
+            if sidecar.relative_to(self.root).as_posix() in self.manifest:
+                continue
+            try:
+                row = json.loads(sidecar.read_text())
+                path = sidecar.with_name(row['file'])
+                newer_path = self.locations.get(capture_key(row))
+                if newer_path not in self.files:
+                    self.add(path, row)
+                self.legacy[sidecar] = path, row
+            except (OSError, ValueError, TypeError, KeyError):
+                # An interrupted write or a removed body does not prevent other
+                # captures from loading. The downloader can recover the entry.
+                continue
+
+    def migrate_failures(self, urls):
+        statuses = dict.fromkeys(urls, 'retry')
+        if self.db is not None:
+            for stamp, url, all_missing, any_saved, any_failure in self.db.execute(
+                    "SELECT anchor,url,MIN(status='missing'),MAX(status='saved'),"
+                    "MAX(status IN ('missing','retry')) FROM jobs GROUP BY anchor,url"):
+                requested = capture_url(stamp, url)
+                if any_saved:
+                    statuses.pop(requested, None)
+                elif any_failure:
+                    statuses[requested] = 'missing' if all_missing else 'retry'
+        return statuses
+
+    def load_manifest(self):
+        if self.manifest_path.exists():
+            saved = json.loads(self.manifest_path.read_text())
+            state = {}
+            if self.db:
+                state = {path: dict(site=site, requested_capture=anchor, bytes=size, sha256=digest)
+                         for path, site, anchor, size, digest in self.db.execute('SELECT * FROM capture_state')}
+            self.uses_dirty = 'missing_urls' in saved or 'failed_urls' in saved
+            if not self.uses_dirty and any(not key.startswith(('http://', 'https://')) for key in saved):
+                saved['failed_urls'] = []  # Early path indexes stored outcomes only in SQLite.
+            self.failure_statuses = read_failure_statuses(saved, self.manifest_path, self.migrate_failures)
+            rows = {}
+            for key, entry in saved.items():
+                replay = asset_replay_parts(key)
+                if not replay:
+                    self.uses_dirty = True  # Older captures were indexed by local path.
+                for metadata in entry.get('captures', [entry]):
+                    relative = metadata['path'] if replay else key
+                    capture = Path(relative).parts[1]
+                    row = {**state.get(relative, {}), **metadata}
+                    if replay:
+                        if capture != replay[0]:
+                            raise ValueError(f'Capture timestamp mismatch: {key} and {relative}')
+                        row['request_url'] = replay[1]
+                    original = row.get('original_url') or (replay[1] if replay else inferred_url(relative))
+                    row.update(original_url=original, capture=capture)
+                    row.setdefault('content_type', inferred_type(relative))
+                    row.setdefault('wayback_url', capture_url(capture, original))
+                    rows[relative] = row
+            return dict(sorted(rows.items()))
+        for name in LEGACY_INDEXES:
+            try:
+                old = json.loads((self.root / name).read_text())
+            except FileNotFoundError:
+                continue
+            if all(isinstance(row, dict) for row in old.values()):
+                return old
+            if self.manifest_path.exists():
+                return self.load_manifest()
+            raise ValueError(f'Missing capture index for {name}')
+        return {}
+
+    def add(self, path, row):
+        if path.resolve() != path or not path.is_relative_to(self.root):
+            raise ValueError(f'External capture outside its directory: {path}')
+        relative = path.relative_to(self.root)
+        capture = row['capture']
+        original = normalize_asset_url(row['original_url'])
+        if (len(relative.parts) < 3 or not original or not STAMP.fullmatch(capture)
+                or relative.parts[:2] != (urlsplit(original).hostname, capture)):
+            raise ValueError(f'Invalid external capture path: {path}')
+        if not path.is_file():
+            return
+        instant(capture)
+        if 'bytes' in row and path.stat().st_size != row['bytes']:
+            return
+        mime = row['content_type']
+        if not mime or not re.fullmatch(r'[\x20-\x7e]+', mime):
+            return
+        record = dict(row, original_url=original, path=path)
+        self.files[path] = record
+        for url in {normalize_asset_url(row['original_url']), normalize_asset_url(row.get('request_url', row['original_url']))} - {None}:
+            rows = self.records[url]
+            rows[:] = [other for other in rows if other['path'] != path]
+            rows.append(record)
+
+    def register(self, path, row):
+        relative = path.relative_to(self.root).as_posix()
+        previous = self.manifest.get(relative, {})
+        row['used-by'] = list(previous.get('used-by', []))
+        self.manifest[relative] = row
+        if row.get('referring_page'):
+            self.record_use(relative, row['site'], row['requested_capture'], row['referring_page'])
+        self.locations[capture_key(row)] = path
+        if self.db:
+            self.record_download(relative, row)
+
+    def record_download(self, relative, row):
+        self.db.execute('INSERT OR REPLACE INTO capture_state VALUES (?,?,?,?,?)',
+                        (relative, row['site'], row['requested_capture'], row['bytes'], row['sha256']))
+
+    def record_use(self, path, site, stamp, referrer):
+        if path not in self.manifest or not referrer:
+            return False
+        uses = self.manifest[path].setdefault('used-by', [])
+        use = dict(site=site, capture=stamp, url=referrer)
+        if use in uses:
+            return False
+        self.uses_dirty = True
+        uses.append(use)
+        uses.sort(key=lambda entry: (entry['site'], entry['capture'], entry['url']))
+        return True
+
+    def update_job_uses(self, relative, site, url, stamp):
+        for referrer, in self.db.execute(
+                'SELECT referrer FROM asset_referrers WHERE site=? AND url=? AND anchor=?', (site, url, stamp)):
+            self.record_use(relative, site, stamp, referrer)
+        if self.uses_dirty and time.monotonic() - self.last_manifest_write >= 5:
+            self.write_manifest()
+
+    def sync_uses(self):
+        # SQLite also preserves referrers discovered after a job was saved.
+        changed = any('used-by' not in row for row in self.manifest.values())
+        for path, site, stamp, url in self.db.execute(
+                "SELECT j.detail,j.site,j.anchor,r.referrer FROM jobs j JOIN asset_referrers r "
+                "USING(site,url,anchor) WHERE j.status='saved'"):
+            changed |= self.record_use(path, site, stamp, url)
+        if changed or self.uses_dirty:
+            for row in self.manifest.values():
+                row.setdefault('used-by', [])
+            self.write_manifest()
+
+    def write_manifest(self):
+        if self.db:
+            self.db.commit()
+        captures = defaultdict(list)
+        for path, row in self.manifest.items():
+            url = capture_url(row['capture'], row.get('request_url', row['original_url']))
+            captures[url].append(compact_capture(path, row))
+        # Redirects can give the same request more than one saved destination.
+        stored = {url: rows[0] if len(rows) == 1 else {'captures': rows} for url, rows in captures.items()}
+        stored = with_failure_entries(stored, self.failure_statuses)
+        atomic_write(self.manifest_path, (json.dumps(stored, indent=2, sort_keys=True) + '\n').encode())
+        self.uses_dirty = False
+        self.last_manifest_write = time.monotonic()
+
+    def migrate_indexes(self):
+        legacy = [self.root / name for name in LEGACY_INDEXES if (self.root / name).exists()]
+        if not legacy:
+            return
+        if not self.manifest_path.exists():
+            for path, row in self.manifest.items():
+                self.record_download(path, row)
+            self.write_manifest()
+        for path in legacy:
+            path.unlink(missing_ok=True)
+
+    def nearest(self, url, stamp, established_only=False):
+        target = instant(stamp)
+        entries = self.records.get(url, ())
+        if established_only:
+            entries = [row for row in entries if stamp in (row['capture'], row.get('requested_capture'))]
+        return min(entries, key=lambda row: (abs(instant(row['capture']) - target), row['capture']), default=None)
+
+
+class Transient(Exception):
+    pass
+
+
+class Unavailable(Exception):
+    pass
+
+
+class LimitReached(Exception):
+    pass
+
+
+def wayback_target(url):
+    try:
+        parsed = urlsplit(url)
+        if (parsed.scheme == 'https' and parsed.hostname == 'web.archive.org'
+                and parsed.port in (None, 443) and parsed.username is None):
+            return
+    except ValueError:
+        pass
+    raise Unavailable('Redirect left Wayback')
+
+
+def read_body(body, limit=None):
+    if isinstance(body, Path):
+        with body.open('rb') as stream:
+            return stream.read(-1 if limit is None else limit)
+    return body[:limit]
+
+
+class CaptureLookup:
+    def __init__(self, request, max_bytes):
+        self.request = request
+        self.max_bytes = max_bytes
+        self.cdx_retry_at = 0
+
+    def cdx_nearest(self, url, stamp):
+        if time.monotonic() < self.cdx_retry_at:
+            return [], [Transient('CDX temporarily unavailable')]
+        candidates = set()
+        errors = []
+        for bound, limit in (('to', '-20'), ('from', '20')):
+            params = {'url': url, 'matchType': 'exact', 'output': 'json',
+                      'fl': 'timestamp,original', 'filter': 'statuscode:(2[0-9][0-9]|30[1278])',
+                      bound: stamp, 'limit': limit}
+            try:
+                _, _, payload = self.request(WAYBACK + '/cdx/search/cdx?' + urlencode(params), 2_000_000)
+                body = read_body(payload)
+                rows = json.loads(body)
+                if not isinstance(rows, list) or rows and rows[0] != ['timestamp', 'original']:
+                    raise ValueError('Unexpected CDX response')
+                for capture, original in rows[1:]:
+                    if STAMP.fullmatch(capture) and (original := normalize_asset_url(original)) and same_resource(url, original):
+                        instant(capture)
+                        candidates.add((capture, original))
+            except (Transient, Unavailable, ValueError, IndexError, TypeError) as error:
+                errors.append(error)
+        if len(errors) == 2:
+            self.cdx_retry_at = time.monotonic() + 30
+        target = instant(stamp)
+        return sorted(candidates, key=lambda pair: (abs(instant(pair[0]) - target), pair[0], pair[1] != url)), errors
+
+    def fetch(self, url, stamp, kind, cached):
+        candidates, errors = self.cdx_nearest(url, stamp)
+        # Identity replay can still find a capture when CDX is unavailable, or
+        # when only the archived redirect/revisit record can be replayed.
+        for capture, original in dict.fromkeys(candidates + [(stamp, url)]):
+            try:
+                saved = cached(original, capture)
+                if saved is not None:
+                    return (saved['capture'], saved['original_url'], saved['wayback_url'],
+                            saved['content_type'], saved['path'])
+                fetched, headers, body = self.request(capture_url(capture, original), self.max_bytes)
+                resolved = asset_replay_parts(fetched)
+                if not resolved:
+                    raise Transient('Missing archive capture timestamp')
+                capture, final = resolved
+                final = normalize_asset_url(final)
+                if headers.get('Memento-Datetime'):
+                    capture = email.utils.parsedate_to_datetime(headers['Memento-Datetime']).astimezone(dt.timezone.utc).strftime('%Y%m%d%H%M%S')
+                instant(capture)
+                if not final:
+                    raise Transient('Missing original resource URL')
+                prefix = read_body(body, 4096)
+                if not prefix and not headers.get('Memento-Datetime'):
+                    raise Transient('Empty response without a capture header')
+                mime = response_type(headers.get('Content-Type', ''), final, kind, prefix)
+                return capture, final, fetched, mime, body
+            except Unavailable:
+                continue
+            except (Transient, ValueError, TypeError) as error:
+                errors.append(error)
+        if errors:
+            reason = '; '.join(dict.fromkeys(map(str, errors)))
+            raise Transient(reason)
+        raise Unavailable('No usable Wayback response')
+
+
+def response_type(mime, url, kind, body):
+    # Archived converters sometimes say text/html even when they sent JavaScript.
+    if kind in ('script', 'css', 'image') and HTML_START.match(body[:4096]):
+        raise Unavailable(f'HTML page in place of expected {kind}')
+    if kind in ('script', 'css'):
+        safe_type = {'script': 'application/javascript', 'css': 'text/css'}[kind]
+        charset = re.search(r'charset\s*=\s*([\w-]+)', mime, re.I)
+        return safe_type + ('; charset=' + charset[1] if charset else '')
+    return mime or mimetypes.guess_type(urlsplit(url).path)[0] or 'application/octet-stream'
+
+
+def atomic_write(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.external-', delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            output.write(data)
+            output.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def capture_key(row):
+    return row['capture'], row['original_url'], row.get('request_url', row['original_url'])
+
+
+def portable_component(value):
+    encoded = quote(value, safe="!$&'()+,;=@%-._~") or '%00'
+    trimmed = encoded.rstrip('.')
+    encoded = trimmed + '%2E' * (len(encoded) - len(trimmed))
+    if WINDOWS_DEVICE.match(encoded) or encoded.casefold() == '.git':
+        encoded = f'%{ord(encoded[0]):02X}' + encoded[1:]
+    return encoded
+
+
+def path_available(root, path):
+    if len(os.fsencode(path)) >= 4096:
+        return False
+    components = path.relative_to(root).parts
+    current = root
+    for index, component in enumerate(components):
+        match = next((entry for entry in current.iterdir() if entry.name.casefold() == component.casefold()), None)
+        if match is None:
+            return True
+        if index == len(components) - 1 or match.name != component or match.is_symlink() or not match.is_dir():
+            return False
+        current = match
+    return False
+
+
+def capture_path(archive, row):
+    existing = archive.locations.get(capture_key(row))
+    if existing is not None:
+        relative = existing.relative_to(archive.root).as_posix()
+        return existing, archive.manifest[relative].get('hashed', [])
+
+    original = urlsplit(row['original_url'])
+    directory = archive.root / original.hostname / row['capture']
+    components = original.path.removeprefix('/').split('/')
+    if not components[-1]:
+        mime = row['content_type'].split(';', 1)[0]
+        components[-1] = 'index' + (mimetypes.guess_extension(mime) or '')
+
+    names = [portable_component(component) for component in components]
+    hashed = []
+    extension = re.search(r'\.[a-zA-Z0-9]{1,12}$', names[-1])
+    extension = extension[0] if extension else ''
+    for index, name in enumerate(names):
+        if len(name) > NAME_LIMIT:
+            suffix = extension if index == len(names) - 1 else ''
+            names[index] = '~' + hashlib.sha256(components[index].encode()).hexdigest() + suffix
+            hashed = ['path']
+
+    if original.query:
+        query = portable_component(original.query)
+        if len(names[-1] + QUERY_SEPARATOR + query) > NAME_LIMIT and len(query) > 64:
+            query = hashlib.sha256(original.query.encode()).hexdigest()
+            hashed.append('query')
+        if len(names[-1] + QUERY_SEPARATOR + query) > NAME_LIMIT:
+            names[-1] = '~' + hashlib.sha256(components[-1].encode()).hexdigest() + extension
+            if 'path' not in hashed:
+                hashed.append('path')
+        names[-1] += QUERY_SEPARATOR + query
+
+    path = directory.joinpath(*names)
+    if path_available(archive.root, path):
+        return path, hashed
+
+    digest = hashlib.sha256(json.dumps(capture_key(row)).encode()).hexdigest()
+    for folder in (path.parent, directory):
+        path = folder / ('~' + digest + extension)
+        if path_available(archive.root, path):
+            return path, ['url']
+    raise Unavailable(f'No portable destination for {row["original_url"]}')
+
+
+def save_capture(archive, url, stamp, kind, referring_page, site, result):
+    capture, original, fetched, mime, payload = result
+    body = read_body(payload)
+    row = {'request_url': url, 'original_url': original, 'wayback_url': fetched,
+           'capture': capture, 'requested_capture': stamp, 'content_type': mime, 'kind': kind,
+           'bytes': len(body), 'sha256': hashlib.sha256(body).hexdigest(),
+           'site': site, 'referring_page': referring_page}
+    path, hashed = capture_path(archive, row)
+    if hashed:
+        row['hashed'] = hashed
+    if path.resolve() != path:
+        raise Unavailable(f'External capture destination contains a symlink: {path}')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    archive.register(path, row)
+    archive.write_manifest()
+    atomic_write(path, body)
+    archive.add(path, row)
+    return archive.files[path]
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS capture_state (
+    path TEXT PRIMARY KEY, site TEXT NOT NULL, anchor TEXT NOT NULL,
+    bytes INTEGER NOT NULL, sha256 TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sources (
+    path TEXT, site TEXT, mtime INTEGER, size INTEGER, PRIMARY KEY(path, site)
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    site TEXT, url TEXT, anchor TEXT, kind TEXT, referrer TEXT,
+    status TEXT DEFAULT 'pending', last_run INTEGER DEFAULT 0, detail TEXT DEFAULT '',
+    PRIMARY KEY(site, url, anchor)
+);
+CREATE INDEX IF NOT EXISTS job_status ON jobs(status, last_run);
+CREATE TABLE IF NOT EXISTS asset_referrers (
+    site TEXT, url TEXT, anchor TEXT, referrer TEXT, PRIMARY KEY(site,url,anchor,referrer)
+);
+INSERT OR IGNORE INTO asset_referrers SELECT site,url,anchor,referrer FROM jobs;
+
+"""
+
+
+
+# Keep job outcomes compatible with the standalone backfill. Membership limits
+# each worker to URLs discovered by its own mirror selection and referring site.
+MEMBERSHIP = """
+CREATE TABLE IF NOT EXISTS mirror_asset_queue (
+    id INTEGER PRIMARY KEY, selection TEXT NOT NULL, site TEXT NOT NULL,
+    url TEXT NOT NULL, anchor TEXT NOT NULL, expanded INTEGER NOT NULL DEFAULT 0, referrer_path TEXT,
+    UNIQUE(selection,site,url,anchor)
+);
+CREATE INDEX IF NOT EXISTS mirror_asset_order ON mirror_asset_queue(selection,site,id);
+"""
+
+
+@contextmanager
+def open_asset_store(root, selection):
+    root.mkdir(parents=True, exist_ok=True)
+    state = root / QUEUE_STATE
+    with state.with_suffix('.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError('Another downloader is writing this external archive') from error
+        db = sqlite3.connect(state, check_same_thread=False)
+        try:
+            db.executescript(SCHEMA + MEMBERSHIP)
+            if 'referrer_path' not in {row[1] for row in db.execute('PRAGMA table_info(mirror_asset_queue)')}:
+                db.execute('ALTER TABLE mirror_asset_queue ADD COLUMN referrer_path TEXT')
+            archive = ExternalArchive(root, db)
+            archive.migrate_indexes()
+            archive.sync_uses()
+            try:
+                yield AssetStore(archive, selection)
+            finally:
+                archive.sync_uses()
+        finally:
+            db.close()
+
+
+class AssetStore:
+    def __init__(self, archive, selection):
+        self.archive = archive
+        self.db = archive.db
+        self.selection = selection
+        self.site_scopes = {}
+        self.lock = threading.RLock()
+        self.fetch_locks = WeakValueDictionary()
+
+    def site_selection(self, site):
+        return self.selection + self.site_scopes.get(site, '')
+
+    def record_failure(self, url, status):
+        # Capture entries and failures share one manifest and one writer lock.
+        with self.lock:
+            urls = self.archive.failure_statuses
+            if urls.get(url) == status:
+                return
+            if status is None:
+                del urls[url]
+            else:
+                urls[url] = status
+            self.archive.write_manifest()
+
+    def scan_local_captures(self, row):
+        """Seed this selection from published and staged primary response bodies."""
+        site = row['domain']
+        with self.lock, self.db:
+            self.db.execute('DELETE FROM mirror_asset_queue WHERE selection=? AND site=?',
+                            (self.site_selection(site), site))
+        roots = list(dict.fromkeys((MIRROR, DUMP)))
+        roots.extend((MIRROR/'.wayback-machine-download'/'staging').glob('*/' + site))
+        scheme = urlsplit(row['url']).scheme
+        originals = local_capture_urls(row)
+        count = 0
+        for root in roots:
+            if not root.is_dir() or root.is_symlink():
+                continue
+            for host in root.iterdir():
+                if not family(host.name.split(':')[0], site) or host.is_symlink() or not host.is_dir():
+                    continue
+                for capture in host.iterdir():
+                    stamp = capture.name
+                    if (not STAMP.fullmatch(stamp) or not in_date_range(stamp, row['start'], row['end'])
+                            or capture.is_symlink() or not capture.is_dir()):
+                        continue
+                    for body in capture.rglob('*'):
+                        if STOP.is_set():
+                            return count
+                        if body.is_symlink() or not body.is_file():
+                            continue
+                        relative = body.relative_to(root)
+                        original = originals.get(relative)
+                        if not original and body.name == 'index.html':
+                            original = originals.get(relative.parent)
+                        if not original:
+                            path = body.relative_to(capture).as_posix()
+                            if '?' in path:
+                                path = path.removesuffix('/index.html')
+                            original = f'{scheme}://{host.name}/{path}'
+                        mime = mimetypes.guess_type(body.name.partition('?')[0])[0] or ''
+                        self.discover(site, original, stamp, body, mime)
+                        count += 1
+        return count
+
+    def discover(self, site, original, stamp, content, mime='', external=False, source_path=None):
+        suffix = Path(urlsplit(original).path).suffix.lower()
+        media = mime.partition(';')[0].lower()
+        if suffix == '.css' or media == 'text/css':
+            parse = css_urls
+        elif suffix in ('.js', '.mjs') or 'javascript' in media:
+            parse = script_urls
+        elif suffix in HTML_SUFFIXES or media in ('text/html', 'application/xhtml+xml', 'image/svg+xml') or HTML_START.match(read_body(content, 4096)):
+            parse = Markup
+        else:
+            return
+        refs = {}
+        source_host = urlsplit(original).netloc
+        def visit(value, base, kind):
+            url = normalize_asset_url(value, base)
+            if url and (external or not same_host(urlsplit(url).netloc, source_host)):
+                refs.setdefault(url, kind)
+        parse(decode_text(read_body(content), mime), original, visit)
+        if refs:
+            path = source_path or (content if isinstance(content, Path) else None)
+            referrer_path = os.path.relpath(path, MIRROR) if path is not None else None
+            with self.lock, self.db:
+                self.db.executemany('INSERT OR IGNORE INTO jobs(site,url,anchor,kind,referrer) VALUES (?,?,?,?,?)',
+                                    ((site, url, stamp, kind, original) for url, kind in refs.items()))
+                self.db.executemany('INSERT OR IGNORE INTO asset_referrers VALUES (?,?,?,?)',
+                                    ((site, url, stamp, original) for url in refs))
+                self.db.executemany(
+                    'INSERT INTO mirror_asset_queue(selection,site,url,anchor,referrer_path) VALUES (?,?,?,?,?) '
+                    'ON CONFLICT(selection,site,url,anchor) DO UPDATE SET referrer_path=excluded.referrer_path '
+                    'WHERE mirror_asset_queue.referrer_path IS NULL AND excluded.referrer_path IS NOT NULL',
+                    ((self.site_selection(site), site, url, stamp, referrer_path) for url in refs))
+
+    def jobs(self, site, unfinished=False):
+        condition = "AND (j.status IN ('pending','retry') OR (j.status='saved' AND q.expanded=0)) " if unfinished else ""
+        cursor = 0
+        while True:
+            with self.lock:
+                row = self.db.execute(
+                    'SELECT q.id,j.url,j.anchor,j.kind,j.referrer,j.status,j.detail,q.referrer_path FROM mirror_asset_queue q '
+                    'JOIN jobs j USING(site,url,anchor) WHERE q.selection=? AND q.site=? AND q.id>? '
+                    f'{condition}ORDER BY q.id LIMIT 1', (self.site_selection(site), site, cursor)).fetchone()
+            if row is None:
+                return
+            cursor = row[0]
+            yield row
+
+    def outcome(self, site):
+        with self.lock:
+            return dict(self.db.execute(
+                "SELECT CASE WHEN j.status='saved' AND q.expanded=0 THEN 'pending' ELSE j.status END AS outcome, COUNT(*) "
+                "FROM mirror_asset_queue q JOIN jobs j USING(site,url,anchor) "
+                "WHERE q.selection=? AND q.site=? GROUP BY outcome", (self.site_selection(site), site)))
+
+    def sites_with_failed_assets(self, rows):
+        failed = {url for url, status in self.archive.failure_statuses.items() if status == 'retry'}
+        if not failed:
+            return set()
+        origins = set()
+        known = set()
+        for site, url, stamp in self.db.execute('SELECT site,url,anchor FROM jobs'):
+            requested = capture_url(stamp, url)
+            if requested in failed:
+                origins.add(site)
+                known.add(requested)
+        result = set()
+        for row in rows:
+            site = row['domain']
+            if site not in origins and known == failed:
+                continue
+            if not self.outcome(site):
+                # A different date selection or a rebuilt DB needs fresh, in-scope referrers.
+                self.scan_local_captures(row)
+                for _, url, stamp, _, referrer, _, _, _ in self.jobs(site):
+                    if STOP.is_set():
+                        return result
+                    for record in self.archive.records.get(url, ()):
+                        use = dict(site=site, capture=stamp, url=referrer)
+                        if use in record.get('used-by', ()):
+                            self.discover(site, record['original_url'], record['capture'], record['path'],
+                                          record['content_type'], external=True)
+            if any(capture_url(job[2], job[1]) in failed for job in self.jobs(site, unfinished=True)):
+                result.add(site)
+        return result
+
+    def cached_capture(self, original, capture):
+        with self.lock:
+            for row in self.archive.records.get(original, ()):
+                if row['capture'] == capture and row['path'].is_file():
+                    return row
+
+    def resolve(self, site, job, lookup, offline):
+        job_id, url, anchor, kind, referrer, status, detail, referrer_path = job
+        requested = capture_url(anchor, url)
+        with self.lock:
+            fetch_lock = self.fetch_locks.setdefault((url, anchor), threading.Lock())
+        with fetch_lock:
+            with self.lock:
+                saved = self.archive.files.get(self.archive.root / detail) if status == 'saved' else None
+                saved = saved or self.archive.nearest(url, anchor, established_only=True)
+                known_missing = self.archive.failure_statuses.get(requested) == 'missing'
+            try:
+                if saved is None or not saved['path'].is_file():
+                    if known_missing:
+                        if status == 'missing':
+                            return None
+                        raise Unavailable('Previously checked: no usable Wayback response')
+                    if offline:
+                        raise Transient('External capture missing from offline cache')
+                    if not referrer_path:  # Queued by an older downloader.
+                        parent = self.cached_capture(referrer, anchor)
+                        path = parent['path'] if parent else mirror_path(dict(url=referrer, capture=anchor))
+                        if path.is_dir():
+                            path = path/'index.html'
+                        referrer_path = os.path.relpath(path, MIRROR) if path.is_file() else capture_url(anchor, referrer)
+                    token = EXTERNAL_REFERRER.set(referrer_path)
+                    try:
+                        result = lookup.fetch(url, anchor, kind, self.cached_capture)
+                    finally:
+                        EXTERNAL_REFERRER.reset(token)
+                    with self.lock:
+                        existing = self.archive.locations.get((result[0], result[1], url))
+                        saved = self.archive.files.get(existing)
+                        if saved is None or not saved['path'].is_file():
+                            saved = save_capture(self.archive, url, anchor, kind, referrer, site, result)
+                self.discover(site, saved['original_url'], saved['capture'], saved['path'],
+                              saved['content_type'], external=True)
+                status, detail = 'saved', str(saved['path'].relative_to(self.archive.root))
+            except Unavailable as error:
+                status, detail = 'missing', str(error)
+            except Transient as error:
+                status, detail = 'retry', str(error)
+            except (DeferredFetch, LimitReached):
+                if not offline and not STOP.is_set():
+                    self.record_failure(requested, 'retry')
+                raise
+            with self.lock, self.db:
+                self.db.execute('UPDATE jobs SET status=?, detail=? WHERE site=? AND url=? AND anchor=?',
+                                (status, detail, site, url, anchor))
+                self.db.execute('UPDATE mirror_asset_queue SET expanded=? WHERE id=?', (status == 'saved', job_id))
+                if status == 'saved':
+                    self.archive.update_job_uses(detail, site, url, anchor)
+                if status == 'saved' or not (offline or STOP.is_set()):
+                    self.record_failure(requested, None if status == 'saved' else status)
+            return saved['path'] if status == 'saved' else None
+
+
 class MirrorWorker:
     def __init__(self, args, cache, number, tor=None):
         tor = tor or SimpleNamespace(RateGate=RateGate, TorSession=TorSession)
         self.args, self.cache = args, cache
+        self.http_cooldown_seconds = getattr(args, 'http_cooldown_seconds', HTTP_COOLDOWN_SECONDS)
         self.stage = None
         self.root = STATE/'workers'/str(number)
         self.root.mkdir(parents=True, exist_ok=True)
@@ -905,7 +1896,7 @@ class MirrorWorker:
                                    SOCKS_SOCKET=endpoint,
                                    MAX_RESPONSE_BYTES=args.max_file_bytes, ResponseLimitExceeded=ValueError,
                                    TOR_CONFIG_DIR=getattr(args, 'tor_config_dir', Path.home() / 'etc/tor'))
-            self.session = tor.TorSession(shim, self.port, self.gate)
+            self.session = tor.TorSession(shim, self.port, self.gate, self.http_cooldown_seconds)
         else:
             self.session = requests.Session()
             self.session.headers['User-Agent'] = 'HistoricalWebsiteResearch/1.0 (bounded archival asset review)'
@@ -915,19 +1906,21 @@ class MirrorWorker:
             return self.stage / path.relative_to(MIRROR)
         return path
 
-    def record_download(self, url, failed, offline=False):
-        if self.cache.failed_downloads and not (failed and (offline or STOP.is_set())):
-            self.cache.failed_downloads.update(url, failed)
+    def record_download(self, url, status, offline=False):
+        if status and (offline or STOP.is_set()):
+            return
+        if self.cache.failed_downloads:
+            self.cache.failed_downloads.update(url, status)
 
     @contextmanager
     def track_download(self, url, offline=False):
         try:
             yield
-        except (OSError, ValueError):
-            self.record_download(url, True, offline)
+        except (OSError, ValueError) as error:
+            self.record_download(url, 'missing' if isinstance(error, CaptureMissing) else 'retry', offline)
             raise
         else:
-            self.record_download(url, False)
+            self.record_download(url, None)
 
     def request(self, url, state, max_bytes=None):
         if (STATE/'STOP').exists():STOP.set()
@@ -974,7 +1967,7 @@ class MirrorWorker:
                     except ValueError:
                         try: delay=email.utils.parsedate_to_datetime(retry).timestamp()-time.time()
                         except (TypeError,ValueError): delay=0
-                    self.gate.backoff(max(HTTP_COOLDOWN_SECONDS, delay))
+                    self.gate.backoff(max(self.http_cooldown_seconds, delay))
             size = body_path.stat().st_size
             with body_path.open('rb') as stream:
                 data = stream.read(16384) if to_disk else stream.read()
@@ -1056,6 +2049,8 @@ class MirrorWorker:
                                     start=getattr(self.args, 'start', None), end=getattr(self.args, 'end', None))
             if cached: return cached
         url = 'https://web.archive.org/web/'+capture+'id_/'+item['url']
+        if self.cache.failed_downloads and self.cache.failed_downloads.status(url) == 'missing':
+            raise CaptureMissing('Previously checked: no archived response')
         seen = set()
         for _ in range(6):
             if url in seen: raise ValueError('redirect loop')
@@ -1077,7 +2072,7 @@ class MirrorWorker:
                     if url.startswith('http://web.archive.org/'): url='https:'+url[5:]
                     else: raise ValueError('Redirect leaves Wayback: '+url)
                 continue
-            if status in (404,410): raise FileNotFoundError('Not archived: HTTP '+str(status))
+            if status in (404,410): raise CaptureMissing('Not archived: HTTP '+str(status))
             raise DeferredFetch(f'Archive access failed: HTTP {status}', retry_in_pass=False)
         raise ValueError('redirect limit')
 
@@ -1099,13 +2094,18 @@ class MirrorWorker:
         if rows:
             stamp, original = rows[0]
             if in_date_range(stamp, start, end):
-                return self.fetch(dict(item, url=original, capture=stamp), state)
+                try:
+                    with self.track_download(capture_url(stamp, original)):
+                        return self.fetch(dict(item, url=original, capture=stamp), state)
+                except CaptureMissing:
+                    # The original request succeeded outside the range. Only the indexed alternative is missing.
+                    return record
         return record  # Caller records out_of_period without publishing the body.
 
     def add(self,state,url,role,referrer,depth=0,base=None):
         url=normalize(url,base or referrer)
         if not url: return
-        if getattr(self.cache, 'external', None) and role != 'page' and not assets.same_host(
+        if getattr(self.cache, 'external', None) and role != 'page' and not same_host(
                 urlsplit(url).netloc, urlsplit(referrer).netloc):
             return  # The external asset queue handles embedded cross-host URLs.
         if role=='page':
@@ -1133,7 +2133,8 @@ class MirrorWorker:
                 mime={k.lower():v for k,v in headers.items()}.get('content-type',mime)
             except (OSError,ValueError): pass
         if getattr(self.cache, 'external', None):
-            self.cache.external.discover(state['domain'], url, record['capture'], data, mime)
+            self.cache.external.discover(state['domain'], url, record['capture'], data, mime,
+                                         source_path=Path(record['path']))
         try:text=data.decode('utf-8-sig')
         except UnicodeDecodeError:
             match=re.search(r'charset\s*=\s*[\"\']?([\w-]+)', mime, re.I) or re.search(r'charset\s*=\s*[\"\']?([\w-]+)',data[:4096].decode('ascii','ignore'),re.I)
@@ -1253,7 +2254,7 @@ class MirrorWorker:
                     item.update(status='limited',reason='HTML page limit');continue
                 if item['role']=='frame' and item['depth']>3:
                     item.update(status='limited',reason='frame nesting limit');continue
-                requested = f"https://web.archive.org/web/{state['anchor']}id_/{item['url']}"
+                requested = capture_url(item.get('capture') or state['anchor'], item['url'])
                 try:
                     if offline:
                         record=self.cache.get(item['url'],state['anchor'],start=start,end=end)
@@ -1289,7 +2290,7 @@ class MirrorWorker:
                         item['expanded']=True
                     except (OSError,ValueError,TypeError) as error:
                         item['expanded']=False;item['expansion_error']=str(error)
-                except FileNotFoundError as error:
+                except CaptureMissing as error:
                     item.update(status='unavailable',reason=str(error))
                     parsed=urlsplit(item['url'])
                     if item['role']=='homepage' and not parsed.hostname.startswith('www.'):
@@ -1298,114 +2299,27 @@ class MirrorWorker:
                 except DeferredFetch as error:item.update(status='deferred',reason=str(error))
                 except (ValueError,OSError) as error:item.update(status='limited',reason=str(error))
                 finally:
-                    if item['status'] in ('saved', 'deferred', 'unavailable', 'limited'):
-                        self.record_download(requested, item['status'] != 'saved', offline)
+                    outcomes = {'saved': None, 'deferred': 'retry', 'unavailable': 'missing', 'limited': 'retry'}
+                    if item['status'] in outcomes:
+                        self.record_download(requested, outcomes[item['status']], offline)
                     save(state_path,state)
-            counts={s:sum(i['status']==s for i in state['items'].values()) for s in ('saved','pending','deferred','unavailable','limited','out_of_period')}
-            state['counts']=counts
-            state['status']=('pending' if any(i['status']=='saved' and not i.get('expanded') for i in state['items'].values()) or counts['pending'] or counts['deferred'] or state['index']['status'] in ('pending','deferred') else
-                             'partial' if counts['unavailable'] or counts['limited'] or counts['out_of_period'] or state.get('reference_limit') or state['index']['status']=='limited' else 'complete')
-            state['updated_utc']=dt.datetime.now(dt.timezone.utc).isoformat()
+            self.finish_crawl(state)
             save(state_path,state)
-            report(f"DOMAIN: {domain} {state['status']} {counts}")
+            report(f"DOMAIN: {domain} {state['status']} {state['counts']}")
             return state
         except Exception:
             save(state_path,state)
             raise
 
 
-    def finish_external_assets(self, state, offline):
-        store = self.cache.external
-        site = state['domain']
-        def request(url, limit):
-            for _ in range(6):
-                assets.wayback_target(url)
-                try:
-                    status, headers, _, path, _ = self.request(url, state, max_bytes=limit)
-                except DeferredFetch as error:
-                    if STOP.is_set() or not error.retry_in_pass:
-                        raise
-                    raise assets.Transient(str(error)) from error
-                except ValueError as error:
-                    raise assets.LimitReached(str(error)) from error
-                headers = requests.structures.CaseInsensitiveDict(headers)
-                if status in (301, 302, 303, 307, 308) and headers.get('Location'):
-                    url = urljoin(url, headers['Location'])
-                    if url.startswith('http://web.archive.org/'):
-                        url = 'https:' + url[5:]
-                    continue
-                if status in (404, 410, 451):
-                    raise assets.Unavailable(f'HTTP {status}')
-                if status != 200 or archive_error(assets.read_body(path, 16384)):
-                    raise assets.Transient(f'Unusable Wayback response (HTTP {status})')
-                return url, headers, path
-            raise assets.Transient('Wayback redirect limit')
+    def finish_crawl(self, state):
+        counts={s:sum(i['status']==s for i in state['items'].values()) for s in ('saved','pending','deferred','unavailable','limited','out_of_period')}
+        state['counts']=counts
+        state['status']=('pending' if any(i['status']=='saved' and not i.get('expanded') for i in state['items'].values()) or counts['pending'] or counts['deferred'] or state['index']['status'] in ('pending','deferred') else
+                         'partial' if counts['unavailable'] or counts['limited'] or counts['out_of_period'] or state.get('reference_limit') or state['index']['status']=='limited' else 'complete')
+        state['updated_utc']=dt.datetime.now(dt.timezone.utc).isoformat()
 
-        lookup = assets.CaptureLookup(request, min(self.args.max_file_bytes, 64 * 1024 * 1024))
-        state['primary_status'] = state['status']
-        files, size = state['files'], state['bytes']
-        limited = False
-        for job in store.jobs(site):
-            if STOP.is_set():
-                break
-            if files >= self.args.max_files or size >= self.args.max_bytes:
-                limited = True
-                break
-            lookup.max_bytes = min(lookup.max_bytes, self.args.max_bytes - size)
-            requested = assets.capture_url(job[2], job[1])
-            try:
-                path = store.resolve(site, job, lookup, offline)
-            except DeferredFetch:
-                self.record_download(requested, True, offline)
-                break
-            except assets.LimitReached as error:
-                self.record_download(requested, True, offline)
-                state['reason'] = str(error)
-                limited = True
-                break
-            self.record_download(requested, path is None, offline)
-            if path:
-                files += 1
-                size += path.stat().st_size
-        counts = state['external_assets'] = store.outcome(site)
-        if limited:
-            if state['status'] == 'complete':
-                state['status'] = 'partial'
-        elif counts.get('pending') or counts.get('retry'):
-            state['status'] = 'pending'
-        elif counts.get('missing') and state['status'] == 'complete':
-            state['status'] = 'partial'
-        save(STATE/'domains'/(site+'.json'), state)
-
-
-class CDXWorker(MirrorWorker):
-    """Enumerate every indexed successful capture, including unlinked files."""
-
-    def index_page(self, state, cursor, offline):
-        path = STATE / 'indexes' / state['domain'] / (key(cursor) + '.json')
-        if path.exists():
-            page = json.loads(path.read_text())
-            if page['generation'] == state['generation']:
-                return page
-        if offline:
-            raise DeferredFetch('CDX page missing from offline cache')
-        params = {'url': state['domain'], 'matchType': 'domain', 'output': 'json',
-                  'fl': 'timestamp,original', 'filter': 'statuscode:200',
-                  **cdx_dates(self.args.start, self.args.end), 'limit': 1000,
-                  'showResumeKey': 'true'}
-        if cursor:
-            params['resumeKey'] = unquote_plus(cursor)
-        index_url = 'https://web.archive.org/cdx/search/cdx?' + urlencode(params)
-        with self.track_download(index_url):
-            status, _, body, _, _ = self.request(index_url, state)
-            if status != 200:
-                raise DeferredFetch(f'CDX returned HTTP {status}')
-            rows, next_cursor = parse_cdx_page(body)
-        page = dict(rows=rows, next=next_cursor, generation=state['generation'])
-        save(path, page)
-        return page
-
-    def download_capture(self, original, stamp, state, offline):
+    def download_capture(self, original, stamp, state, offline, result=None):
         record = dict(url=original, capture=stamp)
         destination = mirror_path(record)
         # Ruby dumps used foo/index.html for extensionless URLs. Leave room
@@ -1416,17 +2330,18 @@ class CDXWorker(MirrorWorker):
             destination = destination / 'index.html'
         if not destination.resolve().is_relative_to(MIRROR):
             raise ValueError('Mirror path escapes root')
+        published_path = destination
         destination = self.working_path(destination)
         store = getattr(self.cache, 'external', None)
         if destination.is_file():
             if store:
-                store.discover(state['domain'], original, stamp, destination)
+                store.discover(state['domain'], original, stamp, destination, source_path=published_path)
             return destination
-        if offline:
+        if result is None and offline:
             result = self.cache.get(original, stamp, max_days=0)
             if result is None:
                 raise DeferredFetch('Capture missing from offline cache')
-        else:
+        elif result is None:
             result = self.fetch(record, state)
         if result['capture'] != stamp or result['url'] != original:
             raise DeferredFetch(f"Replay resolved to {result['capture']} {result['url']}")
@@ -1459,8 +2374,173 @@ class CDXWorker(MirrorWorker):
             if result.get('metadata'):
                 headers = json.loads(Path(result['metadata']).read_text()).get('headers', {})
                 mime = requests.structures.CaseInsensitiveDict(headers).get('Content-Type', '')
-            store.discover(state['domain'], original, stamp, destination, mime)
+            store.discover(state['domain'], original, stamp, destination, mime, source_path=published_path)
         return destination
+
+    def retry_captures(self, row, urls):
+        """Repair individual replay URLs without listing the domain again."""
+        domain = row['domain']
+        checkpoint = STATE/'domains'/(domain + '.json')
+        saved = json.loads(checkpoint.read_text()) if checkpoint.exists() else {}
+        same_scope = bool(saved) and saved.get('date_scope') == row.get('date_scope')
+        state = saved if same_scope else dict(date_scope=row.get('date_scope'))
+        state.setdefault('domain', domain)
+        state.setdefault('items', {})
+        state.setdefault('files', 0)
+        state.setdefault('bytes', 0)
+        state['requests'] = state['downloaded_bytes'] = 0
+        state['status'] = state.get('primary_status', state.get('status', 'complete'))
+        ok = True
+        external = self.cache.external
+        if external:
+            with external.lock:
+                last_job = external.db.execute('SELECT COALESCE(MAX(id),0) FROM mirror_asset_queue').fetchone()[0]
+        for requested, stamp, original in urls:
+            if STOP.is_set() or state['files'] >= self.args.max_files or state['requests'] >= self.args.max_requests:
+                ok = False
+                break
+            if self.cache.failed_downloads.status(requested) != 'retry':
+                continue
+            item_key = stamp + ' ' + original if self.args.mode == 'cdx' else original
+            item = state['items'].get(item_key)
+            try:
+                with self.track_download(requested):
+                    if self.args.mode == 'cdx':
+                        path = self.download_capture(original, stamp, state, False)
+                    else:
+                        record = self.fetch_in_range(dict(url=original, capture=stamp), state, row['start'], row['end'])
+                        if not in_date_range(record['capture'], row['start'], row['end']):
+                            raise DeferredFetch('Replay outside selected dates')
+                        path = self.download_capture(record['url'], record['capture'], state, False, result=record)
+                        if item:
+                            body = path.read_bytes()
+                            published = MIRROR/path.relative_to(self.stage) if self.stage and path.is_relative_to(self.stage) else path
+                            record.update(source_path=record['path'], path=str(published),
+                                          bytes=len(body), sha256=key_bytes(body))
+                            item.update(record=record, status='saved')
+                            self.discover(state, item, record, body)
+                            item['expanded'] = True
+                    state['files'] += 1
+                    state['bytes'] += path.stat().st_size
+                    if item and self.args.mode == 'cdx':
+                        del state['items'][item_key]
+            except (ValueError, OSError) as error:
+                ok = False
+                if item:
+                    item.update(status='unavailable' if isinstance(error, CaptureMissing) else 'deferred', reason=str(error))
+        if self.args.mode == 'cdx' and state.get('index_complete'):
+            outcomes = {i['status'] for i in state['items'].values()}
+            state['status'] = 'pending' if 'deferred' in outcomes else 'partial' if outcomes else 'complete'
+        elif self.args.mode == 'crawl' and 'index' in state:
+            self.finish_crawl(state)
+        if self.cache.external:
+            self.finish_external_assets(state, False, retry_after_id=last_job)
+            ok = ok and not any(state['external_assets'].get(key) for key in ('pending', 'retry'))
+        elif same_scope:
+            save(checkpoint, state)
+        return ok
+
+    def finish_external_assets(self, state, offline, retry_after_id=None):
+        store = self.cache.external
+        site = state['domain']
+        def request(url, limit):
+            for _ in range(6):
+                wayback_target(url)
+                try:
+                    status, headers, _, path, _ = self.request(url, state, max_bytes=limit)
+                except DeferredFetch as error:
+                    if STOP.is_set() or not error.retry_in_pass:
+                        raise
+                    raise Transient(str(error)) from error
+                except ValueError as error:
+                    raise LimitReached(str(error)) from error
+                headers = requests.structures.CaseInsensitiveDict(headers)
+                if status in (301, 302, 303, 307, 308) and headers.get('Location'):
+                    url = urljoin(url, headers['Location'])
+                    if url.startswith('http://web.archive.org/'):
+                        url = 'https:' + url[5:]
+                    continue
+                if status in (404, 410, 451):
+                    raise Unavailable(f'HTTP {status}')
+                if status != 200 or archive_error(read_body(path, 16384)):
+                    raise Transient(f'Unusable Wayback response (HTTP {status})')
+                return url, headers, path
+            raise Transient('Wayback redirect limit')
+
+        lookup = CaptureLookup(request, min(self.args.max_file_bytes, 64 * 1024 * 1024))
+        state['primary_status'] = state['status']
+        files, size = state['files'], state['bytes']
+        limited = False
+        for job in store.jobs(site, unfinished=retry_after_id is not None):
+            if STOP.is_set():
+                break
+            if retry_after_id is not None and job[0] <= retry_after_id:
+                with store.lock:
+                    if store.archive.failure_statuses.get(capture_url(job[2], job[1])) != 'retry':
+                        continue
+            if files >= self.args.max_files or size >= self.args.max_bytes:
+                limited = True
+                break
+            lookup.max_bytes = min(lookup.max_bytes, self.args.max_bytes - size)
+            try:
+                path = store.resolve(site, job, lookup, offline)
+            except DeferredFetch:
+                break
+            except LimitReached as error:
+                state['reason'] = str(error)
+                limited = True
+                break
+            if path:
+                files += 1
+                size += path.stat().st_size
+        counts = state['external_assets'] = store.outcome(site)
+        if self.args.download_external_assets_only:
+            state.update(files=files, bytes=size)
+        if limited:
+            if state['status'] == 'complete':
+                state['status'] = 'partial'
+        elif counts.get('pending') or counts.get('retry'):
+            state['status'] = 'pending'
+        elif counts.get('missing') and state['status'] == 'complete':
+            state['status'] = 'partial'
+        save(STATE/'domains'/(site+'.json'), state)
+
+
+class CDXWorker(MirrorWorker):
+    """Enumerate every indexed successful capture, including unlinked files."""
+
+    def index_page(self, state, cursor, offline):
+        params = {'url': state['domain'], 'matchType': 'domain', 'output': 'json',
+                  'fl': 'timestamp,original', 'filter': 'statuscode:200',
+                  **cdx_dates(self.args.start, self.args.end), 'limit': 1000,
+                  'showResumeKey': 'true'}
+        if cursor:
+            params['resumeKey'] = unquote_plus(cursor)
+        index_url = 'https://web.archive.org/cdx/search/cdx?' + urlencode(params)
+        ledger = self.cache.failed_downloads
+        if not cursor and ledger and ledger.status(index_url) == 'empty':
+            return dict(rows=[], next=None, generation=state['generation'])
+        path = STATE / 'indexes' / state['domain'] / (key(cursor) + '.json')
+        if path.exists():
+            page = json.loads(path.read_text())
+            if page['generation'] == state['generation']:
+                if not cursor and not page['rows'] and page['next'] is None:
+                    self.record_download(index_url, 'empty')
+                return page
+        if offline:
+            raise DeferredFetch('CDX page missing from offline cache')
+        try:
+            status, _, body, _, _ = self.request(index_url, state)
+            if status != 200:
+                raise DeferredFetch(f'CDX returned HTTP {status}')
+            rows, next_cursor = parse_cdx_page(body)
+        except (OSError, ValueError):
+            self.record_download(index_url, 'retry')
+            raise
+        self.record_download(index_url, 'empty' if not cursor and not rows and next_cursor is None else None)
+        page = dict(rows=rows, next=next_cursor, generation=state['generation'])
+        save(path, page)
+        return page
 
     def run_site(self, row, offline=False):
         domain = row['domain']
@@ -1505,6 +2585,7 @@ class CDXWorker(MirrorWorker):
                 cursor = page['next']
                 if not cursor:
                     if not STOP.is_set():
+                        state['index_complete'] = True
                         if not state['items']:
                             state['status'] = 'complete'
                         elif all(i['status'] == 'unavailable' for i in state['items'].values()):
@@ -1517,6 +2598,36 @@ class CDXWorker(MirrorWorker):
         finally:
             save(path, state)
         return state
+
+
+def local_capture_urls(row):
+    """Recover original schemes, query strings and extensionless names from local checkpoints."""
+    site = row['domain']
+    urls = {}
+    selection = BASE / key(str(MIRROR))[:12]
+    runs = [*selection.glob('cdx-*'), *selection.glob('crawl-*')]
+    for run in runs:
+        for folder in (run, *run.glob('external-*')):
+            for page in (folder/'indexes'/site).glob('*.json'):
+                for stamp, raw in json.loads(page.read_text())['rows']:
+                    if not in_date_range(stamp, row['start'], row['end']):
+                        continue
+                    original = normalize(raw, raw)
+                    if original and family(urlsplit(original).hostname, site):
+                        try:
+                            rel = mirror_path(dict(url=original, capture=stamp)).relative_to(MIRROR)
+                        except ValueError:
+                            continue
+                        urls[rel] = original
+            checkpoint = folder/'domains'/(site+'.json')
+            if run.name.startswith('crawl-') and checkpoint.is_file():
+                for item in json.loads(checkpoint.read_text()).get('items', {}).values():
+                    if item.get('status') == 'saved':
+                        record = item['record']
+                        path = Path(record['path'])
+                        if path.is_relative_to(MIRROR):
+                            urls[path.relative_to(MIRROR)] = record['url']
+    return urls
 
 
 def parse_cdx_page(body):
@@ -1568,10 +2679,14 @@ def read_skip_file(path):
         domain = domain_rows([(1, name)])[0]['domain'].removeprefix('www.')
         if name.lower().rstrip('.').removeprefix('www.') != domain or domain in result:
             raise ValueError(f'Invalid or duplicate skip-file domain: {name}')
-        if not isinstance(rule, dict) or not rule or rule.keys() - {'before', 'after'}:
+        if (not isinstance(rule, dict) or not rule.keys() & {'before', 'after'}
+                or rule.keys() - {'before', 'after', 'beforeNotes', 'afterNotes'}):
             raise ValueError(f'{name}: expected before and/or after')
+        for bound in ('before', 'after'):
+            if bound + 'Notes' in rule and bound not in rule:
+                raise ValueError(f'{name}: {bound}Notes requires {bound}')
         if not all(isinstance(value, str) for value in rule.values()):
-            raise ValueError(f'{name}: dates must be strings')
+            raise ValueError(f'{name}: dates and notes must be strings')
         start = date_bound(rule['before']) if 'before' in rule else None
         end = date_bound(rule['after'], end=True) if 'after' in rule else None
         if start and end and start > end:
@@ -1646,7 +2761,7 @@ def domain_rows(entries):
 
 
 def main():
-    global BASE, STATE, MIRROR, DUMP, RATE_DIR, SEED_CACHE, ANCHOR, assets
+    global BASE, STATE, MIRROR, DUMP, RATE_DIR, SEED_CACHE, ANCHOR
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         'Examples: %(prog)s domains.txt --from 2010 --to 2012; '
         '%(prog)s --mode crawl --timestamp 20200101000000 example.org. '
@@ -1658,12 +2773,18 @@ def main():
     parser.add_argument('--mode', choices=['cdx','crawl'], default='cdx',
                         help='List captures in CDX (default), or crawl links from a homepage')
     parser.add_argument('--skip-file', type=Path, metavar='JSON',
-                        help='Per-domain date exceptions, e.g. {"example.org":{"after":"2012"}} skips 2013 onward')
+                        help='Per-domain date exceptions with optional beforeNotes and afterNotes. '
+                             'For example, {"example.org":{"after":"2012"}} skips 2013 onward')
     parser.add_argument('--skip-existing', action=argparse.BooleanOptionalAction, default=True,
                         help='Skip existing domain directories (default). Use --no-skip-existing to fill gaps.')
+    parser.add_argument('--retry-failed', action=argparse.BooleanOptionalAction, default=True,
+                        help='Finish with one retry pass for failed replay URLs, including skipped domains (default: on)')
     parser.add_argument('--output', '-o', type=Path, help='Mirror root (default: current directory)')
-    parser.add_argument('--download-external-assets', type=Path, metavar='OUTPATH',
+    assets = parser.add_mutually_exclusive_group()
+    assets.add_argument('--download-external-assets', type=Path, metavar='OUTPATH',
                         help='Queue embedded third-party assets per site and save nearest captures in OUTPATH')
+    assets.add_argument('--download-external-assets-only', type=Path, metavar='OUTPATH',
+                        help='Read existing local site captures and download only their third-party assets to OUTPATH')
     parser.add_argument('--work-dir', type=Path, help='Checkpoint directory (default: OUTPUT/.wayback-machine-download)')
     parser.add_argument('--cache-dump', type=Path, help='Optional additional mirror to reuse')
     parser.add_argument('--rate-dir', type=Path, help='Shared rate gate; default: WORK_DIR/tor-top, compatible with the discovery scanner')
@@ -1675,6 +2796,8 @@ def main():
     parser.add_argument('--setup-tor-control', action='store_true', help='Set up cookie-authenticated control sockets and reload selected tor-army instances, then exit without downloads')
     parser.add_argument('--workers', type=int, help='Override worker count (1–20; default: 1 direct or one per Tor instance)')
     parser.add_argument('--interval', type=float, default=1, help='Shared global request spacing, minimum 1 second; 15s per port')
+    parser.add_argument('--http-cooldown-seconds', type=float, default=HTTP_COOLDOWN_SECONDS, metavar='SECONDS',
+                        help='Default cooldown after HTTP 429 or 503 (default: %(default)s seconds)')
     parser.add_argument('--timestamp', help='Preferred homepage timestamp, YYYYMMDDhhmmss')
     parser.add_argument('--offline', action='store_true', help='Import cached files and discover dependencies without requests')
     parser.add_argument('--plan', action='store_true', help='Validate input/options and print the plan without downloads or state changes')
@@ -1691,6 +2814,8 @@ def main():
                         help='Inclusive first capture date (year, month, day, or 14-digit UTC timestamp); default: no lower bound')
     parser.add_argument('--to', '--last-year', '-t', dest='end', metavar='DATE', help='Inclusive last capture date; default: no upper bound')
     args = parser.parse_intermixed_args()
+    if not math.isfinite(args.http_cooldown_seconds) or args.http_cooldown_seconds < 0:
+        parser.error('--http-cooldown-seconds must be finite and non-negative')
     for name, bound in [('max_files',200), ('max_requests',300), ('max_bytes',50*1024*1024),
                         ('max_file_bytes',8*1024*1024)]:
         if getattr(args, name) is None:
@@ -1771,11 +2896,15 @@ def main():
         previous = selection_root / f"{args.mode}-{args.start or '00010101000000'}-{args.end or '99991231235959'}{suffix}"
         if previous.is_dir():
             STATE = previous
-    if args.download_external_assets is not None:
-        args.download_external_assets = args.download_external_assets.expanduser().resolve()
-        if args.download_external_assets == MIRROR:
-            parser.error('--download-external-assets needs a separate directory from the primary mirror')
-        STATE = STATE / ('external-' + key(str(args.download_external_assets))[:12])
+    external_root = args.download_external_assets_only or args.download_external_assets
+    if external_root is not None:
+        external_root = external_root.expanduser().resolve()
+        if external_root == MIRROR:
+            parser.error('External assets need a separate directory from the primary mirror')
+        prefix = 'external-only-' if args.download_external_assets_only else 'external-'
+        STATE = STATE / (prefix + key(str(external_root))[:12])
+    if args.download_external_assets_only:
+        args.skip_existing = False  # Existing captures are the input; never publish or discard primary staging.
     DUMP = (args.cache_dump or MIRROR).resolve()
     RATE_DIR = args.rate_dir.resolve() if args.rate_dir else BASE/'tor-top'
     ANCHOR = args.timestamp
@@ -1784,6 +2913,7 @@ def main():
     if skipped_dates:
         excluded = set(skipped_dates)
         rows = [r for r in rows if r['domain'] not in excluded]
+    selected_rows = rows
     skipped = []
     if args.skip_existing:
         hosts = {p.name.lower().removeprefix('www.').removesuffix(':80').removesuffix(':443')
@@ -1817,7 +2947,9 @@ def main():
         return
     if skipped_dates:
         print(f'Skipped {len(skipped_dates)} domains outside their capture windows.')
-    if not rows:
+    retry_at_end = args.retry_failed and not args.offline
+    if not rows and not (retry_at_end and selected_rows and (
+            (MIRROR/'meta.json').exists() or external_root and (external_root/'meta.json').exists())):
         if not skipped: return
         print(f'All {len(skipped)} input domains already exist in the mirror.')
         return
@@ -1848,13 +2980,19 @@ def main():
     try:
         with ExitStack() as stack:
             store = None
-            if args.download_external_assets:
-                spec = importlib.util.spec_from_file_location('wayback_assets', Path(__file__).resolve().with_name('wayback_assets.py'))
-                assets = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(assets)
-                store = stack.enter_context(assets.open_store(args.download_external_assets, str(STATE)))
+            if external_root:
+                store = stack.enter_context(open_asset_store(external_root, str(STATE)))
+            cache = Cache()
+            if not args.download_external_assets_only:
+                cache.failed_downloads = FailedDownloads(MIRROR, STATE)
+            cache.external = store
+            if store:
+                store.site_scopes = {r['domain']: r['date_scope'] for r in selected_rows if r.get('date_scope')}
+            if not rows and not final_retry_jobs(selected_rows, cache):
+                print('No failed capture URLs in the selected domains and date ranges.')
+                return
             args.tor_sockets = stack.enter_context(managed_tor(args.tor)) if args.tor and not args.offline else []
-            return run_downloads(args, rows, plan, store)
+            return run_downloads(args, rows, plan, cache, selected_rows)
     except (KeyboardInterrupt, InterruptedError):
         return 130
     except RuntimeError as error:
@@ -1899,14 +3037,29 @@ def schedule_domains(executor, rows, run, workers, attempts, check_stop, retry_d
             last_report = time.monotonic()
 
 
-def run_downloads(args, rows, plan, external_store=None):
+def final_retry_jobs(selected_rows, cache):
+    retry_urls = defaultdict(list)
+    if cache.failed_downloads:
+        cache.failed_downloads.update()
+        by_specificity = sorted(selected_rows, key=lambda row: -len(row['domain']))
+        for url, status in cache.failed_downloads.statuses.items():
+            capture = asset_replay_parts(url) if status == 'retry' else None
+            if not capture:
+                continue
+            stamp, original = capture
+            host = urlsplit(original).hostname or ''
+            row = next((r for r in by_specificity if family(host, r['domain'])), None)
+            if row and in_date_range(stamp, row['start'], row['end']):
+                retry_urls[row['domain']].append((url, stamp, original))
+    external_sites = cache.external.sites_with_failed_assets(selected_rows) if cache.external else set()
+    return [(row, retry_urls[row['domain']]) for row in selected_rows
+            if row['domain'] in retry_urls or row['domain'] in external_sites]
+
+
+def run_downloads(args, rows, plan, cache, selected_rows):
     global SEED_CACHE
-    cache = Cache()
-    cache.failed_downloads = FailedDownloads(MIRROR)
-    cache.external = external_store
-    if external_store:
-        external_store.site_scopes = {r['domain']: r['date_scope'] for r in rows if r.get('date_scope')}
-    if args.mode == 'crawl': cache.load_scan()
+    external_store = cache.external
+    if args.mode == 'crawl' and not args.download_external_assets_only: cache.load_scan()
     SEED_CACHE = cache
     save(STATE/'run.json', dict(plan, started_utc=dt.datetime.now(dt.timezone.utc).isoformat()))
     print('Domains:', len(rows), '(input order; download only)', flush=True)
@@ -1921,20 +3074,36 @@ def run_downloads(args, rows, plan, external_store=None):
                     publish_stage(host, MIRROR/host.name)
                 stage.rmdir()
 
-    def run(row):
-        if STOP.is_set(): return
+    def worker_for(row):
         if not hasattr(local,'worker'):
             with assignment: number = next(counter)
             worker_class = CDXWorker if args.mode == 'cdx' else MirrorWorker
             local.worker = worker_class(copy(args),cache,number)
         local.worker.args.start, local.worker.args.end = row['start'], row['end']
+        return local.worker
+
+    def run(row):
+        if STOP.is_set(): return
+        worker_for(row)
         try:
             if args.skip_existing:
                 local.worker.stage = domain_stage(row)
-            if row.get('external_only'):
+            if args.download_external_assets_only and not row.get('external_only'):
+                count = external_store.scan_local_captures(row)
+                state = dict(domain=row['domain'], status='complete' if count else 'partial', requests=0,
+                             downloaded_bytes=0, files=0, bytes=0, items={}, local_captures=count)
+                if not count:
+                    state['reason'] = 'No local primary captures in the selected dates'
+                    report(f"{row['domain']}: {state['reason']}")
+            elif row.get('external_only'):
                 state = json.loads((STATE/'domains'/(row['domain']+'.json')).read_text())
+                if not external_store.outcome(row['domain']):
+                    # The primary checkpoint survived deletion of the temporary external queue.
+                    external_store.scan_local_captures(row)
                 state['status'] = state['primary_status']
                 state['requests'] = state['downloaded_bytes'] = 0
+                if args.download_external_assets_only:
+                    state['files'] = state['bytes'] = 0
             else:
                 state = local.worker.run_site(row,args.offline)
             if external_store and not STOP.is_set():
@@ -1957,6 +3126,7 @@ def run_downloads(args, rows, plan, external_store=None):
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=count)
     emergency_stop = args.tor_sockets[0].parent/'stop' if args.tor_sockets else None
     domains=[r['domain'] for r in rows]
+    retries_ok = True
     try:
         def check_stop():
             if (STATE/'STOP').exists() or (emergency_stop and emergency_stop.exists()):
@@ -1964,6 +3134,22 @@ def run_downloads(args, rows, plan, external_store=None):
             return STOP.is_set()
 
         schedule_domains(executor, rows, run, count, 1 if args.offline else args.passes, check_stop)
+        if args.retry_failed and not args.offline and not check_stop():
+            repair = final_retry_jobs(selected_rows, cache)
+            def retry(job):
+                row, urls = job
+                if check_stop():
+                    return False
+                worker = worker_for(row)
+                # In-progress domains keep their staging area; published files can be repaired directly.
+                stage = domain_stage(row)
+                worker.stage = stage if args.skip_existing and stage.is_dir() else None
+                return worker.retry_captures(row, urls)
+            if repair:
+                report(f'Final capture retry: {len(repair)} domain(s)')
+                for result in executor.map(retry, repair):
+                    retries_ok = result and retries_ok
+
     except KeyboardInterrupt:
         interrupted = True
         STOP.set(); print('Stopping; downloads and pending work retained.',flush=True)
@@ -1982,6 +3168,7 @@ def run_downloads(args, rows, plan, external_store=None):
         summary()
     print('Download status:', (STATE/'status.json').read_text(), flush=True)
     if interrupted: return 130
+    if not retries_ok: return 1
     for domain in domains:
         path = STATE/'domains'/(domain+'.json')
         if ((STATE/'errors'/(domain+'.json')).exists() or not path.exists()
