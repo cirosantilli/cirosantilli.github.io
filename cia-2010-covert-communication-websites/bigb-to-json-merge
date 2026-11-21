@@ -5,6 +5,8 @@ jq -s \
   '(.[1] | INDEX(.host)) as $table
    | add | unique_by(.host)
    | map($table[.host] as $row
+         | if $row.archive and (.archive | not) then .archive = $row.archive else . end
+         | if $row.cqcounter and (.cqcounter | not) then .cqcounter = $row.cqcounter else . end
          | if $row.commsType then .commsType = $row.commsType
            elif $row then del(.commsType)
            else . end)

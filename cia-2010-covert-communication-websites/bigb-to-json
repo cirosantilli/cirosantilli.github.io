@@ -9,11 +9,24 @@ BEGIN { printf("[\n") }
   }
   getline
   gsub(/^\| /, "");
-  printf("  \"host\": \"%s\",\n", $0);
+  host = tolower($0);
+  printf("  \"host\": \"%s\"", $0);
   getline
-  gsub(/^\|( |$)/, "");
-  gsub(/\[.*\]$/, "");
-  printf("  \"archive\": \"%s\"", $0);
+  archive = cqcounter = "";
+  while (match($0, /https?:\/\/[^][ <>]+/)) {
+    url = substr($0, RSTART, RLENGTH);
+    $0 = substr($0, RSTART + RLENGTH);
+    if (url ~ /^https?:\/\/(www\.)?cqcounter\.com\//) {
+      if (!cqcounter) cqcounter = url;
+    } else if (url ~ /^https?:\/\/web\.archive\.org\/web\/[0-9]+([a-z]+_)?\//) {
+      original = tolower(url);
+      sub(/^https?:\/\/web\.archive\.org\/web\/[^/]+\/(https?:\/\/)?(www\.)?/, "", original);
+      sub(/(:80|:443)?\/(index\.(html?|php|aspx?)|default\.(html?|aspx?))?$/, "", original);
+      if (!archive && original == host) archive = url;
+    }
+  }
+  if (archive) printf(",\n  \"archive\": \"%s\"", archive);
+  if (cqcounter) printf(",\n  \"cqcounter\": \"%s\"", cqcounter);
   getline
   getline
   getline
