@@ -7404,21 +7404,24 @@ but it is unclear if this is an operational leak of if they just copy pasted it 
 = mynepalnews.com Webalizer
 {parent=Possible HTML information leaks}
 
-While inspecting <CIA 2010 websites dumps> for the largest websites, we realized that mynepalnews.com domain contains Wayback machine archives of a https://en.wikipedia.org/wiki/Webalizer[Webalizer] instance for the website https://web.archive.org/web/*/http://mynepalnews.com/stats/*[under /stats]. There are 6 archived URLs:
-* https://web.archive.org/web/20110204095803/http://mynepalnews.com:80/stats/[/stats/]
-* https://web.archive.org/web/20110204095809/http://mynepalnews.com/stats/usage_200805.html[/stats/usage_200805.html]
-* https://web.archive.org/web/20110204095815/http://mynepalnews.com:80/stats/usage_200806.html[/stats/usage_200806.html]
-* https://web.archive.org/web/20110204095848/http://mynepalnews.com:80/stats/usage_200901.html[/stats/usage_200901.html]
-* https://web.archive.org/web/20110204095411/http://mynepalnews.com:80/stats/usage_200903.html[/stats/usage_200903.html]
-* https://web.archive.org/web/20110203000536/http://mynepalnews.com:80/stats/usage_200904.html[/stats/usage_200904.html]
+While inspecting <CIA 2010 websites dumps> for the largest websites, we realized that mynepalnews.com domain contains Wayback machine archives of a https://en.wikipedia.org/wiki/Webalizer[Webalizer] instance under https://web.archive.org/web/*/http://mynepalnews.com/stats/*[under /stats].
+
+Webalizer is an ancient web traffic analytics script written in C, and in this case it publicly shows request IPs and referrer URLs.
+
+There are 6 archived URLs:
+* Webalizer homepage: https://web.archive.org/web/20110204095803/http://mynepalnews.com:80/stats/[/stats/]
+* 5 monthly statistics pages:
+  * https://web.archive.org/web/20110204095809/http://mynepalnews.com/stats/usage_200805.html[/stats/usage_200805.html]
+  * https://web.archive.org/web/20110204095815/http://mynepalnews.com:80/stats/usage_200806.html[/stats/usage_200806.html]
+  * https://web.archive.org/web/20110204095848/http://mynepalnews.com:80/stats/usage_200901.html[/stats/usage_200901.html]
+  * https://web.archive.org/web/20110204095411/http://mynepalnews.com:80/stats/usage_200903.html[/stats/usage_200903.html]
+  * https://web.archive.org/web/20110203000536/http://mynepalnews.com:80/stats/usage_200904.html[/stats/usage_200904.html]
 
 \Image[cia-2010-covert-communication-websites/screenshots/mynepalnews.com-webalizer.jpg]
 {title=2011 <Wayback Machine> archive of https://web.archive.org/web/20110204095803/http://mynepalnews.com:80/stats/[mynepalnews.com:80/stats/] Webalizer root page}
 {description=The summary image is missing, but it would have been a traffic graph, https://www.mediacollege.com/internet/statistics/software/webalizer/ contains a full screenshot}
 
-Webalizer is an ancient web traffic analytics script written in C, and in this case it publicly shows request IPs and referrer URLs.
-
-It is one of the most ridiculously mind blowing things we have come across in our entir research, with potential to leak
+It is one of the most ridiculously mind blowing things we have come across in our entire research, with potential to leak
 * IPs of all of handlers, assets and counterintelligence
 * the Google dork searches Iranian counterintelligence would have used to find new websites
 
@@ -7431,9 +7434,53 @@ It is therefore almost certain that this instance is automatically spun up by th
 The only open question thoug his how the Wayback Machine could have found that path to crawl, as there were no links to it from the main website. We might never know.
 
 Some of the best finds so far follow.
-* `inurl:cgi server_software` at https://web.archive.org/web/20110204095809/http://mynepalnews.com:80/stats/usage_200805.html which is almost certainly a Google dork search, which we know is something that the Iranians used to find the websites.
 
-Also of interest are link backs from at https://web.archive.org/web/20110204095815/http://mynepalnews.com:80/stats/usage_200806.html from http://whois.domaintools.com/mynepalnews.com and http://www.whois.sc/mynepalnews.com That search hits under https://web.archive.org/web/20110204095351/http://mynepalnews.com:80/cgi-bin/check.cgi[/cgi-bin/check.cgi]. That page is itself os some interest containing `SERVER_ADMIN = mmadev@mmadev.com`. https://web.archive.org/web/20110204095815/http://mynepalnews.com:80/stats/usage_200806.html also reveals several request IPs
+https://web.archive.org/web/20110204095411/http://mynepalnews.com:80/stats/usage_200903.html[/stats/usage_200903.html] has on visit with hostname `proxy01.auab.centaf.af.mil` which Codex confidently maps to https://en.wikipedia.org/wiki/File:Al_Udeid_Air_Base.jpg[Al Udeid Air Base] in <Qatar>. Absolutely Epic. This tells us exactly where the handlers may have been stationed. Makes sense that they were deployed to the middle east. URL breakdown:
+* `mil`: US military toplevel
+* `af`: US Air Force, e.g. https://www.af.mil/
+* `centaf`: Central Command Air Forces, the Air Force part of Central Command. Central Command (CENTCOM) is the suborganization of the United States military for the central region of operation including the Middle East. It is "Central" relative to being in the middle of Europe and the pacific islands. Rename AFCENT in 2008https://www.af.mil/News/Article-Display/Article/124070/centaf-now-afcent-with-redesignation/{ref}
+
+  \Image[https://thumb.wikimedia.org/wikipedia/commons/thumb/7/75/Unified_Combatant_Commands_map.svg/960px-Unified_Combatant_Commands_map.svg.png]
+* `auab`: Al Udeid Air Base. (AUAB)
+
+  The abbreviation is used in official material, e.g. in particular this fantastic brochure entitled https://www.afcent.af.mil/Portals/82/Users/149/41/1941/Welcome%20to%20Qatar%20Resource%20Guide%20updated%20as%20of%2020181126%20%20-%20Final.pdf[WELCOME TO QATAR! A RESOURCE GUIDE FOR FAMILIES AT AL UDEID AIR BASE] which contains email contacts such as:
+  ``
+  ECES.HousingManager@auab.afcent.af.mil
+  ``
+
+  \Image[https://thumb.wikimedia.org/wikipedia/commons/thumb/5/54/Al_Udeid_Air_Base.jpg/1280px-Al_Udeid_Air_Base.jpg?utm_source=en.wikipedia.org&utm_campaign=index&utm_content=thumbnail]
+  {title=Aerial view of Al Udeid Air Base in 2004}
+
+A few Google dorks are visible under the "Total Search Strings" section:
+* https://web.archive.org/web/20110204095809/http://mynepalnews.com:80/stats/usage_200805.html[/stats/usage_200805.html]: `inurl:cgi server_software` at  which is almost certainly a Google dork search, which we know is something that the Iranians used to find the websites.
+* https://web.archive.org/web/20110204095411/http://mynepalnews.com:80/stats/usage_200903.html[/stats/usage_200903.html]: `cgi-bin/check.cgi` and `check.cgi`
+We also see many hits incoming for `divavillage`, which is one of the "ads" present in the page. Another string which has hits is "emafroditas" and "fotos de emafroditas". But why.
+
+https://web.archive.org/web/20110204095815/http://mynepalnews.com:80/stats/usage_200806.html[/stats/usage_200806.html] has hits from <DomainTools>, so possibly counterintelligence:
+* http://whois.domaintools.com/mynepalnews.com
+* http://www.whois.sc/mynepalnews.com[]. This was the original nane of <Domaintools>. whois.sc was then later setup as a redirects to domaintools.com, which is where it stands as of November 2026
+
+https://web.archive.org/web/20110204095351/http://mynepalnews.com/cgi-bin/check.cgi[/cgi-bin/check.cgi] was served on the site and archived and contains some server metadata. In particular it lists:
+``
+SERVER_ADMIN = mmadev@mmadev.com
+``
+https://web.archive.org/web/20100517201444/http://mmadev.com/[mmadev.com] redirects to https://web.archive.org/web/20100510154122/http://www.mmaweb.net/[mmaweb.net], which was a web hosting company, so certainly where the site was hosted. Their website in particular advertise hosting Servlets.
+
+Five logged IPs map to Iranian networks in the November 2026 IPFire dataset with one visit each:
+* https://web.archive.org/web/20110204095848/http://mynepalnews.com:80/stats/usage_200901.html[/stats/usage_200901.html]: 89.165.104.77, 78.38.255.141
+* https://web.archive.org/web/20110204095411/http://mynepalnews.com:80/stats/usage_200903.html[/stats/usage_200903.html]: 78.38.173.133, 80.71.126.69, and 80.191.130.28
+
+One domain is Pakistani `lhr63.pie.net.pk` with one hit on https://web.archive.org/web/20110204095411/http://mynepalnews.com:80/stats/usage_200903.html[/stats/usage_200903.html]:
+* `pie`: Pakistan Internet Exchange, operated by Pakistan Telecommunication Company Limited.
+* `lhr`: presumably Lahore, the capital of Pakistan
+
+https://web.archive.org/web/20110203000536/http://mynepalnews.com:80/stats/usage_200904.html[/usage_200904.html] logs the following Chinese visits:
+* 130.127.223.222.broad.xt.he.dynamic.163data.com.cn
+* 84.73.210.222.broad.cd.sc.dynamic.163data.com.cn
+* 2.0.204.121.board.fz.fj.dynamic.163data.com.cn
+These are possibly linked to NetEase, though they could also be independently named 163 for the same reason that NetEase choise 163.com: 163 was a dialup code for the early Chinese Internet. The start of each of those hosts is presumably an IP in reverse order, e.g. 222.223,17.130 and GeoIP puts the three of them in China as of November 2026.
+
+Some of Webalizer pages list https://web.archive.org/web/20110204095758/http://mynepalnews.com/servlet/SnoopServlet[/servlet/SnoopServlet, which actually has an archive]. This seem to be another dianogstics page that that amazing web hosting provider would automatically setup.
 
 Lot's of referrer spam too as well.
 
