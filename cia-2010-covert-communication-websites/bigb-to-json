@@ -1,54 +1,114 @@
-#!/usr/bin/env bash
-awk '
-BEGIN { printf("[\n") }
-/^\| / {
-  printf("{\n");
-  gsub(/^\| /, "");
-  if (!($0 ~ /^<.*/)) {
-    printf("  \"ip\": \"%s\",\n", $0);
-  }
-  getline
-  gsub(/^\| /, "");
-  host = tolower($0);
-  printf("  \"host\": \"%s\"", $0);
-  getline
-  archive = cqcounter = "";
-  while (match($0, /https?:\/\/[^][ <>]+/)) {
-    url = substr($0, RSTART, RLENGTH);
-    $0 = substr($0, RSTART + RLENGTH);
-    if (url ~ /^https?:\/\/(www\.)?cqcounter\.com\//) {
-      if (!cqcounter) cqcounter = url;
-    } else if (url ~ /^https?:\/\/web\.archive\.org\/web\/[0-9]+([a-z]+_)?\//) {
-      original = tolower(url);
-      sub(/^https?:\/\/web\.archive\.org\/web\/[^/]+\/(https?:\/\/)?(www\.)?/, "", original);
-      sub(/(:80|:443)?\/(index\.(html?|php|aspx?)|default\.(html?|aspx?))?$/, "", original);
-      if (!archive && original == host) archive = url;
-    }
-  }
-  if (archive) printf(",\n  \"archive\": \"%s\"", archive);
-  if (cqcounter) printf(",\n  \"cqcounter\": \"%s\"", cqcounter);
-  getline
-  getline
-  getline
-  gsub(/^\| ?/, "");
-  comms_type = "";
-  if (match($0, /^<[^>]+> \(/)) {
-    comms_type = tolower(substr($0, 2, RLENGTH - 4));
-    gsub(/[ .]+/, "-", comms_type);
-    $0 = substr($0, RLENGTH + 1);
-    sub(/\)$/, "");
-  }
-  gsub(/\[.*\]$/, "");
-  if ($0) {
-    printf(",\n  \"comms\": \"%s\"", $0);
-  }
-  if (comms_type) {
-    printf(",\n  \"commsType\": \"%s\"", comms_type);
-  }
-  printf("\n");
-  getline
-  getline
-  printf("},\n");
-}
-' "$@" | sed '$ s/.$//'
-printf ']'
+#!/usr/bin/env python3
+"""Extract the List of websites table from OurBigBook markup as JSON."""
+import fileinput
+import json
+import re
+import sys
+from urllib.parse import urlsplit
+
+
+def parse_target(domain, link, scheme):
+    archive = re.fullmatch(r'(https?://web\.archive\.org/web/\d{14}/https?://[^\s\[]+)\[[^\]]+\]', link)
+    if archive:
+        return 'comms', archive[1]
+    elif link.startswith((r'\https://', r'\http://')):
+        return 'commsUrl', link[1:]
+    elif link.endswith(r'\comment[[original host unknown]]'):
+        path = link.removesuffix(r'\comment[[original host unknown]]')
+        return 'commsPath', '/' + path.removeprefix('/')
+    elif re.fullmatch(r'/?[\w.-]+(?::\d+)?(?:/[\w.-]+)*', link):
+        host, slash, _ = link.partition('/')
+        has_host = slash and re.fullmatch(r'(?:[\w-]+\.)+[\w-]+(?::\d+)?', host)
+        target = link if has_host else f"{domain}/{link.removeprefix('/')}"
+        return 'commsUrl', f'{scheme}://{target}'
+    else:
+        raise ValueError(f'Invalid comms link: {link}')
+
+
+def comms_fields(domain, type_cell, link_cell):
+    types = type_cell.split(', ') if type_cell else []
+    links = link_cell.split(', ') if link_cell else []
+    if types and links and len(types) != len(links):
+        raise ValueError(f'Unpaired comms types and links: {type_cell} | {link_cell}')
+    entries = []
+    for index in range(max(len(types), len(links))):
+        entry = {}
+        if types:
+            match = re.fullmatch(r'<([^>]+)>(?:\[([^\]]+)\])?', types[index])
+            if not match:
+                raise ValueError(f'Invalid comms type: {types[index]}')
+            name = match[2] or match[1]
+            comms_type = re.sub(r'[ .]+', '-', name.lower())
+        if links:
+            scheme = 'https' if types and comms_type.startswith('cgi') else 'http'
+            key, value = parse_target(domain, links[index], scheme)
+            entry[key] = value
+        if types:
+            entry['commsType'] = comms_type
+        entries.append(entry)
+    if not entries:
+        return {}
+    primary, *additional = entries
+    if additional:
+        primary['additionalComms'] = additional
+    return primary
+
+
+def website(cells):
+    ip, domain, sources, types, links, pages, _, _, _, _ = cells
+    row = {}
+    if ip and not ip.startswith('<'):
+        row['ip'] = ip
+    row['host'] = domain
+    for url in re.findall(r'https?://[^][ <>]+', sources):
+        outer = urlsplit(url)
+        if outer.hostname in {'cqcounter.com', 'www.cqcounter.com'}:
+            row.setdefault('cqcounter', url)
+            continue
+        replay = re.fullmatch(r'/web/\d+(?:[a-z]+_)?/(.+)', outer.path)
+        if outer.hostname == 'web.archive.org' and replay and not outer.query:
+            original = replay[1]
+            page = urlsplit(original if '://' in original else '//' + original)
+            if ((page.hostname or '').removeprefix('www.') == domain.lower()
+                    and re.fullmatch(r'/?(?:index\.(?:html?|php|aspx?)|default\.(?:html?|aspx?))?', page.path, re.I)):
+                row.setdefault('archive', url)
+    row.update(comms_fields(domain, types, links))
+    if pages:
+        scheme = 'https' if row.get('commsType', '').startswith('cgi') else 'http'
+        row['commsAt'] = [parse_target(domain, page, scheme)[1] for page in pages.split(', ')]
+    return row
+
+
+def table_rows(lines):
+    for line in lines:
+        if line.rstrip() == '|| IP':
+            break
+    else:
+        raise ValueError('Website table header not found')
+    headers = ['IP']
+    for line in lines:
+        if not line.startswith('|| '):
+            break
+        headers.append(line[3:].strip())
+    if headers != ['IP', 'Domain', 'Archive', 'Comms type', 'Comms link', 'Comms at', 'Language', 'Country mentions', 'Theme', 'Notes']:
+        raise ValueError(f'Unexpected table columns: {headers}')
+    cells = []
+    for line in lines:
+        if line.startswith('| ') or line.rstrip() == '|':
+            cells.append(line[1:].strip())
+        elif cells and line.startswith('  '):
+            continue  # Continuation of a table cell, e.g. a quotation in Notes.
+        elif not line.strip():
+            if cells:
+                yield website(cells)
+                cells = []
+        else:
+            break
+    if cells:
+        yield website(cells)
+
+
+if __name__ == '__main__':
+    with fileinput.input(encoding='utf-8') as lines:
+        json.dump(list(table_rows(lines)), sys.stdout, ensure_ascii=False, indent=2)
+    print()
