@@ -342,6 +342,21 @@ Finally, at the very end of our pipeline, we were left with a a few hundred doma
 {height=200}
 {description=This is how the end of the fingerprint pipeline looked like before <Codex>: as many tabs as you have the patience to go through one by one!}
 
+= What could the CIA have done better
+{parent=Background}
+
+Ciro has always wondered why the CIA didn't simply select "the most widely used https-encrypted messaging mechanism not yet blocked by the target country" instead of making its own custom websites. E.g. email.
+
+For the earlier periods, part of the answer to this is probably that https wasn't so common back in the day.
+
+But for the later periods, Gmail for example allowed https since 2008https://gmail.googleblog.com/2010/01/default-https-access-for-gmail.html{ref}, and more importantly made it the default since January 12, 2010https://gmail.googleblog.com/2010/01/default-https-access-for-gmail.html{ref}
+
+Iran apparently did block and unblock Gmail at one point in 2007, later describing the block as an errorhttps://www.dawn.com/news/266644/iran-blocks-then-unblocks-google{ref}. So perhaps the problem was availability, it is not great to have a communication system which can be turned off randomly from time to time and especially during a war when you need it the most.
+
+But it still is a bit perplexing. E.g. Hosseini did use Google Chat to talk to his handlers for many months as reported by the <Reuters article>:
+> As she sipped a glass of champagne, Chris told him they were the people Hosseini had been exchanging messages with over the past few months in Google's chat platform.
+and only later was introduced to the flawed website system. Why didn't they just continue on Google Chat?
+
 = Results
 {parent=CIA 2010 covert communication websites}
 
@@ -355,7 +370,7 @@ We intentionally omit the screenshots already reported by the <Reuters article>.
 \Image[cia-2010-covert-communication-websites/screenshots/starwarsweb.net.jpg]
 {title=2010 <Wayback Machine> archive of https://web.archive.org/web/20101230033220/http://starwarsweb.net/[starwarsweb.net]}
 {description=
-The <Star Wars> one. Clearly branded websites like this are rare, which makes finding them all the much more fun. The <Reuters article> had two of them (<Searching for Carson>[Carson] and rastadirect.net), so these were probably manually selected from the full hit dataset, and did not serve specifically as entry points. Most of the websites are quite boring and forgetful as you'd expect.
+The <Star Wars> one. Clearly branded websites like this are rare, which makes finding them all the much more fun. The <Reuters article> highlighted two of them (<Searching for Carson>[Carson] and rastadirect.net), so these were probably manually selected from the full hit dataset, and did not serve specifically as entry points. Most of the websites are quite boring and forgetful as you'd expect.
 
 The subtitle "Beyond The Unknown" may be a reference to the https://starwars.fandom.com/wiki/Unknown_Regions[Unknown Regions], an unexplored area of the galaxy in the Star Wars fictional universe.
 
@@ -366,7 +381,10 @@ Marked as Uploaded 10 October, 2008.
 
 The photo can still be licensed today as of 2025: https://www.gettyimages.co.uk/detail/photo/little-jedi-royalty-free-image/172984439[]. We found it by https://www.gettyimages.co.uk/search/2/image?phrase=jedi%20boy&sort=best&license=rf%2Crm[searching for "jedi boy" on gettyimages.co.uk]. The photo is credited to a `madisonwi`, presumably an alias based on the location <#Madison, Wisconsin>. Here's a random website about adoption that uses it: https://www.adoptionadvocates.net/star-wars-adoption-language/ and where it can be seen without the watermarks.
 
-It later ocurred to <Ciro Santilli> that perhaps Reuters chose not to showcase this website because it features the photograph of a minor. But Ciro is sure that that minor is now a handsome young man in his 20's and would find the entire story very amusing if he ever finds out about it!
+Reuters mentions the existence of the Star Wars website:
+> These rudimentary sites were devoted to topics such as beauty, fitness and entertainment, among them a Star Wars fan page and another for the late American talk show host Johnny Carson.
+
+It later occurred to <Ciro Santilli> that perhaps Reuters chose not to showcase this website because it features the photograph of a minor. But Ciro is sure that that minor is now a handsome young man in his 20's and would find the entire story very amusing if he ever finds out about it!
 }
 {source=https://www.gettyimages.co.uk/detail/photo/little-jedi-royalty-free-image/172984439}
 
@@ -7405,6 +7423,9 @@ but it is unclear if this is an operational leak of if they just copy pasted it 
 = Website with contact details
 {parent=Possible HTML information leaks}
 
+= Websites with contact details
+{synonym}
+
 A very small number of websites appear to have specific contact details. Furthermore, they appear to be linked to real registered companies.
 
 The first one we came across was <globalemergenceadvisors.com> and we initially dismissed it as a false positive.
@@ -7414,6 +7435,9 @@ However, once we started using <Codex> to further reverse engineer comms, it tur
 Some of these websites have also survived much longer than the usual 2013 takedown date, well into the 2020s.
 
 We just can't understand how an incorrect archival artifact could have led to such false hit. But we can't also understand why the CIA would have used specific registered websites right in the middle of the bulk news and hobbies sites. It is truly very misterious and awesome.
+
+The following are under evaluation as possible candidates:
+* newel-adserver.com
 
 = sabiostrategies.com
 {parent=Website with contact details}
@@ -7445,8 +7469,16 @@ The https://web.archive.org/web/20100301170942/http://www.sabiostrategies.com/co
   Office: 954-315-0182
 
 There is a single archive of a <JS polling XML> JS from 2011: https://web.archive.org/web/20110202174531/http://www.sabiostrategies.com/strategies.js[strategies.js]. Usage of that path is:
-* not present in the https://web.archive.org/web/20090423080154/http://sabiostrategies.com/[April 2009 archive]
-* present in the https://web.archive.org/web/20100127023557/http://www.sabiostrategies.com/index.html[January 2010 archive]
+* not present in the https://web.archive.org/web/20090423080154id_/http://sabiostrategies.com/[April 2009 archive]
+* present in the https://web.archive.org/web/20100127023557id_/http://www.sabiostrategies.com/index.html[January 2010 archive]
+  ``
+  <script type="text/javascript" src="strategies.js"> </script> 
+  <script type="text/javascript">
+  <!--
+  function bs(){var gc=[{aw:"/servlet/Marketing",fz:"iframe"}];an(gc,4000);};window.onload=bs;
+  //-->
+  </script>
+  ``
 and there is no indication of other types of comms before January 2010. This suggests that comms was activated between those two points in time which is something curious which we hadn't seen before. 
 
 Florida's official Sunbiz website has a https://search.sunbiz.org/Inquiry/CorporationSearch/SearchResultDetail?InquiryType=EntityName&aggregateId=flal-l09000039310-597bfc8b-ccb1-4e71-92af-261def4a12e7&searchTerm=SABIO%20LLC&currentPage=0&ListNameOrder=SABIOREALESTATE%20L200002311470&SearchNameOrder=SABIOSTRATEGICSOLUTIONS%20L090000393100&directionType=Initial[2009 company registration from with document number L09000039310] listing officer:
@@ -7462,6 +7494,8 @@ Besides his LinkedIn, current profiles cleary link Hamlet to national security e
 
 Although we can't say for sure that Hamlet was aware of the opertion, it is extremelly suggesting at the very least that people of the organization had close ties to the U.S. Government Foreign Services which further first with the espionage story. We pinged Hamlet on LinkedIn on November 2026. He had LinkedIn Open Profile enable, a rarely used premium feature that allows anyone to view your profile and message you for free even without premium. Handy for those sweet walk-ins I guess.
 
+Yousef is of course a Muslim name. He graduated in 1995 from Florida State University with a Bachelor's degree in International Marketing, which increases the probability that he was born American.
+
 The latest incarnation of sabio seems to be: https://sabiogroup.com/
 
 \Image[cia-2010-covert-communication-websites/Hamlet_Yousef_LinkedIn.jpg]
@@ -7472,7 +7506,7 @@ The latest incarnation of sabio seems to be: https://sabiogroup.com/
 = globalemergenceadvisors.com
 {parent=Website with contact details}
 
-The https://web.archive.org/web/20110129010611/http://globalemergenceadvisorsbkserver.com/[2011 archive of globalemergenceadvisorsbkserver.com] (62.22.60.47) contains only just an HTML redirect to https://web.archive.org/web/20060719205227/http://www.globalemergenceadvisors.com/[globalemergenceadvisors.com]:
+The https://web.archive.org/web/20110129010611/http://globalemergenceadvisorsbkserver.com/[2011 archive of globalemergenceadvisorsbkserver.com] (62.22.60.47) contains only an HTML redirect to https://web.archive.org/web/20060719205227/http://www.globalemergenceadvisors.com/[globalemergenceadvisors.com]:
 ``
 <html><head>
 <title>Global Emergence Advisors</title>
@@ -7482,7 +7516,7 @@ The https://web.archive.org/web/20110129010611/http://globalemergenceadvisorsbks
 This is the only archive of that page.
 
 The two other assets archived uncer globalemergenceadvisorsbkserver.com are:
-* https://web.archive.org/web/20110411000000*/http://www.globalemergenceadvisorsbkserver.com/advisors.jar[advisors.jar]: first archived on 29 January 2011, <JAR content transport> comms so certain hit, 
+* https://web.archive.org/web/20110411000000*/http://www.globalemergenceadvisorsbkserver.com/advisors.jar[advisors.jar]: first archived on 29 January 2011, <JAR content transport> comms, so certain hit
 * https://web.archive.org/web/20071102185232/http://www.globalemergenceadvisorsbkserver.com:80/ilink.html[ilink.html]: first archived on 02 November 2007. Tiny, uses `advisors.jar` and presumably is meant for usage as an iframe:
   ``
   <html><head><title>Global Emergence Advisors</title></head><body>
@@ -7498,7 +7532,80 @@ Its IP from the era is not currently known, https://viewdns.info/iphistory/?doma
 
 https://web.archive.org/web/20110129010611/http://www.globalemergenceadvisors.com/[The first archive of the page is from 10 July 2006] already in the same style as all its relevant versions.
 
-The last in-style archive is from https://web.archive.org/web/20220113194234/http://globalemergenceadvisors.com/[13 January 2022].
+The last in-style archive is from https://web.archive.org/web/20220113194234/http://globalemergenceadvisors.com/[13 January 2022], after this there is just one blank archive from later on.
+
+The iframe was added between:
+* https://web.archive.org/web/20071026013947id_/http://www.globalemergenceadvisors.com/index.htm[26 Oct 2007]: has the company-logo GIF, no iframe
+  ``
+  <div id="left"><a href="index.htm"><img src="images/global-emergence-advisors.gif" alt="Global Emergence Advisors" border="0"></a>
+  ``
+* https://web.archive.org/web/20071102075235id_/http://www.globalemergenceadvisors.com/index.htm[02 Nov 2007]: the GIF was removed and the iframe added:
+  ``
+  <div id="left"><iframe src="http://www.globalemergenceadvisorsbkserver.com/ilink.html" width="260" height="92" scrolling="no" frameborder="0" marginwidth="0" marginheight="0" allowtransparency="true"></iframe>
+  ``
+
+Removal of the iframe comms and restoration of the GIF later happened between:
+* https://web.archive.org/web/20110129010612id_/http://www.globalemergenceadvisors.com/[29 Jan 2011]
+* https://web.archive.org/web/20120219061943id_/http://www.globalemergenceadvisors.com/[19 Feb 2012]
+
+Evolution of contact details:
+
+* https://web.archive.org/web/20060721174550id_/http://www.globalemergenceadvisors.com/contact_us.htm[21 July 2006] - https://web.archive.org/web/20100114225016id_/http://www.globalemergenceadvisors.com/contact_us.htm[14 January 2010]:
+
+  > Global Emergence Advisors, LLC
+    410 Park Avenue, 15th Fl.
+    New York, NY 10019
+    
+    Tel: 212-231-8283
+    Fax: 212-231-8121
+    
+    Email: info@globalemergenceadvisors.com 
+* https://web.archive.org/web/20120219232007id_/http://www.globalemergenceadvisors.com/contact_us.htm[19 February 2012] - https://web.archive.org/web/20150814142112id_/http://globalemergenceadvisors.com/contact_us.htm[14 August 2015]:
+  * The New York office named as "GEA Consulting" instead of "Global Emergence Advisors, LLC"
+  * New Dubai office added:
+
+    > GEA Research
+      Dubai Internet City
+      Building 16, 2nd Fl.
+      Dubai, UAE
+      
+      Tel: +971 (0) 4 450 4241
+      Fax: +971 (0) 4 450 4240
+      
+      Email: info@globalemergenceadvisors.com 
+* https://web.archive.org/web/20160401193545id_/http://globalemergenceadvisors.com/contact_us.htm[1 April 2016] - https://web.archive.org/web/20211225215352id_/http://globalemergenceadvisors.com/contact_us.htm[25 December 2021]
+  * NY office changed address to 445 Park Avenue, 9th floor, New York, NY 10022, with new telephone 212-745-1151 and fax 646-417-5033.
+  * Dubai office: removed fax and added new phone as primary: +971 (0) 4 365 4602
+
+= globalemergenceadvisors.com company info
+{parent=globalemergenceadvisors.com}
+
+The NY LLC has some registration info at: https://www.bizprofile.net/ny/new-york/global-emergence-advisors-llc The company was created on February 16, 2006 under document 3321602 but no officers are listed.
+
+There's a Google hit at: https://www.gulftalent.com/companies/global-emergence-advisors-careers which announced "Jobs in Dubai and the Middle East".
+
+= Ani Ahn
+{parent=globalemergenceadvisors.com company info}
+
+Also goes by Ani Mercedes Ahn.
+
+https://web.archive.org/web/20261201072351/https://www.truepeoplesearch.com/find/person/p4lr4269un4r9n26llnl has a gazillion of information about Ani Ahn, so much that it feels unlikely it all is truly about her. Marks her as having "Business Connections" to Global Emergence Advisors LLC, 410 Park Ave Fl 15 New York Ny 10022-4407. It gives these email addresses:
+* ani.ahn@gs.com
+* aahn@yahoo.com
+where gs.com is owned by Goldman Sachs. Says she was born March 1975. Sais she graduated from https://en.wikipedia.org/wiki/School_of_Advanced_International_Studies[Johns Hopkins SAIS (School of Advanced International Studies)] in Washington, D.C. John E. McLaughlin, former deputy director of the <Central Intelligence Agency>, is a former graduate.
+
+https://information.com/people/ani-ahn/virginia/ mentions her as having lived in Orland Park, Virginia, but it's not clear the town exists, the town is in Ilinois. Then New York.
+
+https://www.zoominfo.com/p/Ani-Ahn/-1526107410 gives her CV as:
+* 2006- GEA Consulting and Research Managing Director GEA Consulting and Research 
+* 2004-2006 EDS Group Consultant EDS Group 
+* 2004-2004 Deloitte Research Analyst Deloitte
+* 1998-2002 Goldman Sachs Financial Associate Goldman Sachs
+* education: Yale University Bachelor of Arts
+
+https://archive.org/stream/commencement2004/commencement2004_djvu.txt says "Ani Mercedes Ahn" has a master of arts from John Hopkins in 2004.
+
+https://www.scribd.com/document/79834171/UAE-Telecom-List lists "Ani Ahn" as contact to GEA Research FZ-LLC, where FZ means "Free Zone" which is a type of company incorporation in Dubai, under matching telephone "971 4 4504241".
 
 = mynepalnews.com Webalizer
 {parent=Possible HTML information leaks}
@@ -7730,7 +7837,7 @@ From <The Reuters websites> and others we've found, we can establish see some cl
 * narrow page width like in the days of old, lots of images
 * <split images>
 * <external news feeds>
-The most notable dissonance from the rest of the web is that there are no commercial looking website of companies, presumably because it was felt that it would be possible to verify the existence of such companies.
+The most notable dissonance from the rest of the web is that there are were almost commercial looking website of companies, presumably because it was felt that it would be possible to verify the existence of such companies, with very few exceptions which seem to add comms directly into the websites of registered companies: <Website with contact details>{full}.
 
 Most domains are the only domain for its IP, i.e. the websites are mostly private hosted. However we have later found many exceptions to this general indicator, so it should not be used as a strong exclusion rule.
 
@@ -9417,7 +9524,22 @@ Other hits:
 * 212.209.79.47: willtoworship.com. Hit. <domainsbyproxy.com>
 * 212.209.79.48: themvconnection.com. Hit.
 * 212.209.79.51: pi-resources.net. Hit.
-* 212.209.79.52: newel-adserver.com. Redirects to newel.com which is legit. http://cqcounter.com/whois/www/newel-adserver.com.html blank.
+* 212.209.79.52: newel-adserver.com. Redirects to newel.com which looks legit. http://cqcounter.com/whois/www/newel-adserver.com.html blank. Possible instance of comms embedding as in <globalemergenceadvisors.com>! https://web.archive.org/web/*/newel-adserver.com/* lists only 3 URLs:
+  * http://newel-adserver.com/	text/html
+  * http://www.newel-adserver.com/robots.txt
+  * https://web.archive.org/web/20070912120401id_/http://www.newel-adserver.com:80/ad.html[www.newel-adserver.com:80/ad.html]. Contains unarchived link to:
+    ``
+    <APPLET archive="newel.jar" code="a.a" width=1 height=1 MAYSCRIPT>
+    ``
+    <Anonymous data source 1> contains a second domain on that same IP
+    ``
+    neweladserver1.com
+    ``
+    which has the following of interest under:
+    * https://web.archive.org/web/20110119000000*/http://www.neweladserver1.com/newel.jar a jar, archived in 2010 and 2011
+    * https://web.archive.org/web/20120211193843/http://www.neweladserver1.com/?epl=ZDgETdG6dom9-1E89mGqY8ht2XyBhMIpkrvYT6TWjczJ6Laa4lJdfEnFbOZrFDCoMBEM5VMix0rFAEFGpsCiIX6tqeloxGHwBOJrXmxVHXCwLFmlQxygKd6gGXsud1NAKYojZuNljhZL1Ep59kFK9Au3tHW8oJ6yhHdchGuTZ6hMUaQUSIANxkq0QtZPhPdCkNznIEKIIXuC97vQGLfVll-nNveg0JRyBoOMQGPSyOgJjZiiAdNA04jRkMkAjUZjkEwbIGSaUZ5ik5oR-qkIowAw4N3_vwBAAYTy_wEBAECA3w0AALktmy9ZUyZZQTE2aFpC6AAAAPA a parking page?
+    Asked for reverse engineering Codex states:
+    > Why I'd call it a family match. Newel and advisors.jar share the distinctive diagnostics No HostHook defined to read from. and No HostHook defined to write to. A separate I/O class also matches across 163 JVM instructions after accounting for renamed classes and constant-pool differences. I found that class in baocontact.com’s business.jar and xintravel.net’s speed.jar as well. This ties Newel to a shared implementation independently of the IP address or the appearance of the ad. Comparison details (tmp/cia/newel-jar-analysis.txt:12)
 * 212.209.79.53: ourscubaworld.com. Hit.
 * 212.209.79.58: tech-love-home.com. Hit.
 * 212.209.79.59: great-gadgets.net. Hit. Source: <Anonymous data source 1>.

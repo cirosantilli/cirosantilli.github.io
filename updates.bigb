@@ -186,22 +186,10 @@ Among the newly listed hits, these were likely aimed at readers in democracies (
 
 See the <CIA 2010 covert communication websites/USA spying on its own allies>[full list].
 
-= sabiostrategies.com
-{c}
-{parent=New CIA websites found via anonymous data source 1}
-
-<CIA 2010 covert communication websites/sabiostrategies.com> an extremely rare the website of a registered business with specific contact details. It also falls right inside an <CIA 2010 covert communication websites/IP range> and has a known reverse engineered comms: <CIA 2010 covert communication websites/JS polling XML>, making it an almost certain hit.
-
-Florida's official Sunbiz website has a https://search.sunbiz.org/Inquiry/CorporationSearch/SearchResultDetail?InquiryType=EntityName&aggregateId=flal-l09000039310-597bfc8b-ccb1-4e71-92af-261def4a12e7&searchTerm=SABIO%20LLC&currentPage=0&ListNameOrder=SABIOREALESTATE%20L200002311470&SearchNameOrder=SABIOSTRATEGICSOLUTIONS%20L090000393100&directionType=Initial[company registration from with document number L09000039310] listing officer:
-> YOUSEF, HAMLET 
-
-\Image[cia-2010-covert-communication-websites/Hamlet_Yousef_LinkedIn.jpg]
-{title=Experience section of Hamlet Yousef's LinkedIn page highlighting his relevant experience}
-{description=He was Managing Director/Owner at SABIO from Jan 2006 to May 2012, and then changed jobs to Foreign Service Officer/Diplomat for the U.S. Department of State where he remained for about 4 years. Screenshot obtained November 2026.}
-{source=https://www.linkedin.com/in/hamlet-yousef-3488652/details/experience}
-
 = Codex-powered comms reconstructions
 {parent=New CIA websites found via anonymous data source 1 and Codex-powered comms reconstructions}
+
+<CIA 2010 covert communication websites/Communication mechanism>{full}
 
 We've used <Codex>' supreme <reverse engineering> superpowers to reconstruct how a few of the comms would look like.
 
@@ -275,6 +263,91 @@ The range 74.116.72.227-250, containing techtopnews.com, was previously or later
 
 We now found https://web.archive.org/web/20110202220124/http://directfreekick.com/[directfreekick.com] (204.176.39.102), https://web.archive.org/web/20110201123025/http://indirectfreekick.com/[2011]'s (74.116.72.232) distant cousin. Someone in the CIA had a laugh.
 
+= Websites with contact details
+{parent=New CIA websites found via anonymous data source 1 and Codex-powered comms reconstructions}
+
+<CIA 2010 covert communication websites/Website with contact details>{full}
+
+The mixture of:
+* better reverse engineering by Codex
+* more data from <CIA 2010 covert communication websites/Anonymous data source 1>
+has led to us believing that <CIA 2010 covert communication websites/Website with contact details>[a small number of the websites] actually had clear contact details and correspond to registered companies.
+
+We had previously stumbled upon one or two of them but rejected them as negatives:
+* `globalemergenceadvisorsbkserver.com`, used inside an iframe from https://web.archive.org/web/20071102075235/http://www.globalemergenceadvisors.com/index.htm[globalemergenceadvisors.com]
+* `newel-adserver.com` and `neweladserver1.com`
+but the emergence of new clear hits from the new data made us reconsider them as actual hits:
+* <CIA 2010 covert communication websites/sabiostrategies.com>
+
+These websites lie right in the middle of existing IP ranges and some contain known comms mechanisms, making the hit very strong.
+
+<CIA 2010 covert communication websites/sabiostrategies.com> falls right inside an <CIA 2010 covert communication websites/IP range> and has a known reverse engineered <CIA 2010 covert communication websites/JS polling XML> comms making it an almost certain hit. Florida's official Sunbiz website has a https://search.sunbiz.org/Inquiry/CorporationSearch/SearchResultDetail?InquiryType=EntityName&aggregateId=flal-l09000039310-597bfc8b-ccb1-4e71-92af-261def4a12e7&searchTerm=SABIO%20LLC&currentPage=0&ListNameOrder=SABIOREALESTATE%20L200002311470&SearchNameOrder=SABIOSTRATEGICSOLUTIONS%20L090000393100&directionType=Initial[company registration from with document number L09000039310] listing officer:
+> YOUSEF, HAMLET 
+
+\Image[cia-2010-covert-communication-websites/Hamlet_Yousef_LinkedIn.jpg]
+{title=Experience section of Hamlet Yousef's LinkedIn page highlighting his relevant experience}
+{description=He was Managing Director/Owner at SABIO from Jan 2006 to May 2012, and then changed jobs to Foreign Service Officer/Diplomat for the U.S. Department of State where he remained for about 4 years. Screenshot obtained November 2026.}
+{source=https://www.linkedin.com/in/hamlet-yousef-3488652/details/experience}
+
+= Formally verified solutions to the first 100 Project Euler problems 
+{parent=Updates}
+
+https://github.com/cirosantilli/project-euler-solutions#formalsw I've used <formal software verification> to prove the correctness of the first 100 Project Euler solutions both in Python and Lean.
+
+First I asked Codex to create naive implementations of each problem. These are obvious, often involve brute force search, and would be unfeasibly slow for larger inputs.  Making these implementations means choosing the input parameters for each function, and sometimes there are a few different choices possible. I reviewed a certain number of them manually.
+
+These naive implementations then serve as the formal definition of the problem, and the main formal proof that I wanted and achieved was that:
+
+> For every input, the optimized algorithm produces the same output as the native one.
+
+In Lean this is "straightforward": the language is designed so that you can just make such proofs directly inside the language itself which is awesome.
+
+For Python, this requires modeling the Python language in a formal system to then make the proofs.
+
+To do that I vibecoded my own Python to Lean system called FormalSW: https://github.com/cirosantilli/formalsw The system uses the Python interpreter to parse Python and output a JSON data structure which Lean can read. It also has a formal model of many primitive of the Python language. It can then use both of those pieces of information to make formal proofs about programs. The system is a massive hack, incomplete, and probably unsound. But it is there nonetheless.
+
+FormalSW specifications are stored in docstrings, and I'm happy with how terse and human readable they turned out to be. For example, for problem 1 the native version states:
+
+``
+def naive(n: int) -> int:
+    """
+    @formalsw: Requires(n >= 0)
+    @formalsw: Returns
+    @formalsw: BigO(n)
+    """
+    if n == 0:
+        return 0
+    m = n - 1
+    s = naive(m)
+    return s + m if m % 3 == 0 or m % 5 == 0 else s
+``
+
+while the optimized one states:
+
+``
+def solve(n: int) -> int:
+    """
+    @formalsw: Py from project_euler_statements.p1 import naive
+    @formalsw: Requires(n > 1)
+    @formalsw: Equiv(naive)
+    @formalsw: BigO(1)
+    """
+    n -= 1
+    return sum_of_multiples(3, n) + sum_of_multiples(5, n) - sum_of_multiples(15, n)
+``
+
+Some key properties include:
+
+* `Returns`: the function does not throw exceptions or go in infinite loops or has dead or live locks (the system supports multithreading)
+* `BigO`: proves an upper bound on the worse case time complexity of a function
+* `Equiv`: states that two functions are equivalent, i.e. that they have the same output for every input
+
+One alternative which I considered briefly for Python proofs was Nagini https://github.com/marcoeilers/nagini which achieves similar goals. Nagini represents its proofs in Python itself. But I thought it would be a bit cuter to have a Lean system, so that proofs can be reused across multiple languages.
+
+The next thing I want to do is to vibe-add C to FormalSW and then do corresponding proofs for the first 100 problems. One difficulty which I want to handle is tha C integers have limited width unlike Python which has arbitrary precision arithmetic by default, which makes proofs simpler. Presumably C proofs will have to state over which range of input values the equivalence is valid.
+
+This was of course an useless end goal done just for fun and because "it had to be done", but it did give me a feeling for the current pain that <formal software verification> is.
+
 = Link to CIA website autism-news.org found on Wikipedia from back in 2011
 {parent=Updates}
 {created=2026-06-12}
@@ -312,9 +385,8 @@ So it's probably an autistic dude from the <UK>. Their Wiki homepage says simply
 > I live in <NYC>.
 and as of writing their https://en.wikipedia.org/wiki/Special:Contributions/Slartibartfastibast[latest contribution was from 2014] and they are typical STEM nerd based on their edits.
 
-\Image[https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/screenshots/autism-news.org.jpg?raw=true]
+\Image[cia-2010-covert-communication-websites/screenshots/autism-news.org.jpg]
 {title=2011 <Wayback Machine> archive of https://web.archive.org/web/20110624175332/http://autism-news.org/[autism-news.org]}
-{height=1122}
 {source=https://web.archive.org/web/20110624175332/http://autism-news.org/}
 
 Announcements:
@@ -554,29 +626,24 @@ The newly found websites were all just soulless bulk or mildly cute like the vas
 
 I've also decided to now classify https://web.archive.org/web/20110424044637/http://www.garanziadellasicurezza.com:80/[garanziadellasicurezza.com] (Italy) as a hit due to various forms of supporting evidence being present. The archive is very broken however unfortunately.
 
-\Image[https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/screenshots/cqcounter/affairesdumonde.com.gif?raw=true]
+\Image[cia-2010-covert-communication-websites/screenshots/cqcounter/affairesdumonde.com.gif]
 {title=2011 <CIA 2010 covert communication websites/CQ Counter> archive of http://cqcounter.com/whois/www/affairesdumonde.com.html[affairesdumonde.com] targeting France}
-{height=545}
 {source=http://cqcounter.com/whois/www/affairesdumonde.com.html}
 
-\Image[https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/screenshots/cqcounter/romulusactualites.com.gif?raw=true]
+\Image[cia-2010-covert-communication-websites/screenshots/cqcounter/romulusactualites.com.gif]
 {title=2011 <CIA 2010 covert communication websites/CQ Counter> archive of http://cqcounter.com/whois/www/romulusactualites.com.html[romulusactualites.com] targeting France}
-{height=545}
 {source=http://cqcounter.com/whois/www/romulusactualites.com.html}
 
-\Image[https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/screenshots/cqcounter/ordenpolicial.com.gif?raw=true]
+\Image[cia-2010-covert-communication-websites/screenshots/cqcounter/ordenpolicial.com.gif]
 {title=2011 <CIA 2010 covert communication websites/CQ Counter> archive of http://cqcounter.com/whois/www/ordenpolicial.com.html[ordenpolicial.com] targeting Spain}
-{height=545}
 {source=http://cqcounter.com/whois/www/ordenpolicial.com.html}
 
-\Image[https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/screenshots/cqcounter/vejaaeuropa.com.gif?raw=true]
+\Image[cia-2010-covert-communication-websites/screenshots/cqcounter/vejaaeuropa.com.gif]
 {title=2011 <CIA 2010 covert communication websites/CQ Counter> archive of http://cqcounter.com/whois/www/vejaaeuropa.com.html[vejaaeuropa.com] targeting Brazil}
-{height=545}
 {source=http://cqcounter.com/whois/www/vejaaeuropa.com.html}
 
-\Image[https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/screenshots/cqcounter/european-footballer.com.gif?raw=true]
+\Image[cia-2010-covert-communication-websites/screenshots/cqcounter/european-footballer.com.gif]
 {title=2011 <CIA 2010 covert communication websites/CQ Counter> archive of http://cqcounter.com/whois/www/european-footballer.com.html[european-footballer.com] targeting Croatia}
-{height=545}
 {source=http://cqcounter.com/whois/www/european-footballer.com}
 
 The fingerprint of "having a visually similar <CIA 2010 covert communication websites/CQ Counter> screenshot" is definitely weaker than a Wayback Machine archive as we only have a screenshot and can't inspect the HTML to find the communication mechanism. But when the screenshot is perfectly in CIA style and in a known IP range, the evidence is too strong and we'll consider it as a hit moving forward.
@@ -626,9 +693,8 @@ Furthermore, I now found new hits on nearby IPs of 209.162.192.49 https://web.ar
 * 209.162.192.57 https://web.archive.org/web/20101229082120/http://globalnewsreports.net/[globalnewsreports.net]
 * 209.162.192.59 https://web.archive.org/web/20091219195929/http://easytravelsite.net/[easytravelsite.net]
 
-\Image[https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/screenshots/thejewelofsouthamerica.com.jpg?raw=true]
+\Image[cia-2010-covert-communication-websites/screenshots/thejewelofsouthamerica.com.jpg]
 {title=2010 <Wayback Machine> archive of https://web.archive.org/web/20110202185205/http://thejewelofsouthamerica.com/[thejewelofsouthamerica.com]}
-{height=1024}
 {source=https://web.archive.org/web/20110202185205/http://thejewelofsouthamerica.com/}
 
 = Mass Deface III pastebin better understood
@@ -656,8 +722,7 @@ A few had another known hit on the results, and a new hit domain came out of thi
 
 If anyone would like to donate 140 USD to dump into whoisXMLAPI I could dump all the known hit histories and have a look at them to see if anything else comes out on reverse search.
 
-\Image[https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/screenshots/cqcounter/rolling-in-rapids.com.gif?raw=true]
-{height=545}
+\Image[cia-2010-covert-communication-websites/screenshots/cqcounter/rolling-in-rapids.com.gif]
 {source=http://cqcounter.com/whois/www/rolling-in-rapids.com.html}
 
 = Better noting and understanding of IP range owners
@@ -683,10 +748,9 @@ I'm not sure about this and it's not very useful, but the following were cute.
 * and had the link removed in 2011: https://web.archive.org/web/20110201192245/http://europeantravelcafe.com/
 This suggests that this was an internal site management link for the site operators which was later noticed and removed across versions, leaking the management method in the process.
 
-\Image[https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/screenshots/www.europeantravelcafe.com-arrow.jpg?raw=true]
+\Image[cia-2010-covert-communication-websites/screenshots/www.europeantravelcafe.com-arrow.jpg]
 {title=2010 <Wayback Machine> archive of https://web.archive.org/web/20100724024623/http://www.europeantravelcafe.com/[www.europeantravelcafe.com]}
 {description=The suspicious "Plan Your Trip" link that https://web.archive.org/web/20110201192245/http://europeantravelcafe.com/[was later removed] is highlighted with an arrow made by us.}
-{height=1024}
 {source=https://web.archive.org/web/20100724024623/http://www.europeantravelcafe.com/}
 
 https://web.archive.org/web/20110207150839/http://webofcheer.com/[199.187.208.12 webofcheer.com] has an exceedingly weird HTML page title:
@@ -791,20 +855,19 @@ I found 44 new covert websites made by the CIA around 2010 bringing the total to
 
 Most websites were boring as usual, but one was slightly cooler: https://web.archive.org/web/20110207150839/http://webofcheer.com/[webofcheer.com] is a comedy fansite featuring Johnny Carson, Charles Chaplin, Rowan Atkins (of Mr. Bean fame), The Three Stooges and some other <Americans> no one knows about anymore. There must have been a massive Johnny Carson amongst the contractors at that time, given that we previously also knew about https://web.archive.org/web/20040113025122/http://alljohnny.com/[`alljohnny.com`], a site dedicated fully to him! Both of these sites also serve as some of the earliest examples we've got so far, dating back to 2004 and 2005.
 
-\Image[https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/screenshots/webofcheer.com.jpg?raw=true]
+\Image[cia-2010-covert-communication-websites/screenshots/webofcheer.com.jpg]
 {title=2011 <Wayback Machine> archive of https://web.archive.org/web/20110207150839/http://webofcheer.com/[webofcheer.com]}
 {height=717}
 {source=https://web.archive.org/web/20040113025122/http://alljohnny.com/}
 
-\Image[https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/screenshots/webofcheer.com-scroll.jpg?raw=true]
+\Image[cia-2010-covert-communication-websites/screenshots/webofcheer.com-scroll.jpg]
 {title=2011 <Wayback Machine> archive of https://web.archive.org/web/20110207150839/http://webofcheer.com/[webofcheer.com] scrolled to show Johnny Carson}
 {height=717}
 {source=https://web.archive.org/web/20040113025122/http://alljohnny.com/}
 
-\Image[https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/screenshots/alljohnny.com.jpg?raw=true]
+\Image[cia-2010-covert-communication-websites/screenshots/alljohnny.com.jpg]
 {title=2004 <Wayback Machine> archive of https://web.archive.org/web/20040113025122/http://alljohnny.com/[alljohnny.com]}
 {description=This one was a previously known website featuring Johnny Carson.}
-{height=717}
 {source=https://web.archive.org/web/20040113025122/http://alljohnny.com/}
 
 Another cool discovery is that I found the <#Getty Images> source of the #Jedi boy on their <Star Wars> themed site https://web.archive.org/web/20101230033220/http://starwarsweb.net/[starwarsweb.net]: https://web.archive.org/web/20101230033220/http://starwarsweb.net/ The photo can still be licensed today as of 2025: https://www.gettyimages.co.uk/detail/photo/little-jedi-royalty-free-image/172984439[]. I found it by searching for "jedi boy" on https://gettyimages.co.uk. The photo is credited to username `madisonwi`, presumably an alias of a photographer from <#Madison, Wisconsin>. Inspired by this I <reverse image searched> and found the source of many other stock images from other websites, and I pinged their authors whenever I could locate them e.g. https://x.com/cirosantilli/status/1899750172260806711[].
@@ -814,9 +877,8 @@ Another cool discovery is that I found the <#Getty Images> source of the #Jedi b
 {height=700}
 {source=https://www.gettyimages.co.uk/detail/photo/little-jedi-royalty-free-image/172984439}
 
-\Image[https://raw.githubusercontent.com/cirosantilli/media/master/cia-2010-covert-communication-websites/screenshots/starwarsweb.net.jpg]
+\Image[cia-2010-covert-communication-websites/screenshots/starwarsweb.net.jpg]
 {title=2010 <Wayback Machine> archive of https://web.archive.org/web/20101230033220/http://starwarsweb.net/[starwarsweb.net]}
-{height=1400}
 
 There were two small advances that led to the discovery of new domains:
 * while looking for a way to procrastinate I decided to scrape https://justdropped.com/drops/ for fun. That website lists expired domain names and see if it would yield any new results.
@@ -830,13 +892,13 @@ With those two new developments, I then kicked off my pre-existing search pipeli
 
 One entirely new IP range was found around https://web.archive.org/web/20090420131359/http://fastnews-online.com/[fastnews-online.com] from 208.93.112.105 to 208.93.112.125. There were many domain names with very promising names in the range, but unfortunately for some reason most didn't have <Wayback Machine> Archives so I didn't count them as hits as per my guidelines.
 
-\Image[https://raw.githubusercontent.com/cirosantilli/media/master/cia-2010-covert-communication-websites/screenshots/fastnews-online.com.jpg]
+\Image[cia-2010-covert-communication-websites/screenshots/fastnews-online.com.jpg]
 {title=2009 <Wayback Machine> archive of https://web.archive.org/web/20090420131359/http://fastnews-online.com/[fastnews-online.com]}
 {height=800}
 
 Also the newly found https://web.archive.org/web/20110228051404/http://todaysengineering.com/[todaysengineering.com] at 208.254.38.39 appears to form an IP range with the previously known https://web.archive.org/web/20110207210023/http://nejadnews.com/[nejadnews.com] at 208.254.38.56, but I couldn't find any other domains in the region with our current data sources.
 
-\Image[https://raw.githubusercontent.com/cirosantilli/media/master/cia-2010-covert-communication-websites/screenshots/todaysengineering.com.jpg]
+\Image[cia-2010-covert-communication-websites/screenshots/todaysengineering.com.jpg]
 {title=2011 <Wayback Machine> archive of https://web.archive.org/web/20110228051404/http://todaysengineering.com/[todaysengineering.com]}
 {height=800}
 
@@ -1179,10 +1241,9 @@ Announcements:
 * https://x.com/cirosantilli/status/1874509852791492647
 * https://www.linkedin.com/feed/update/urn:li:activity:7280275957393833985/
 
-\Image[https://raw.githubusercontent.com/cirosantilli/media/refs/heads/master/ciro-santilli-stack-overflow-stats.png]
+\Image[ciro-santilli-stack-overflow-stats.png]
 {title=<Ciro Santilli>'s <Stack Overflow> stats}
 {description=Further methodology details at: <image Ciro Santilli's Stack Overflow stats>.}
-{height=900}
 
 = Generating test data for full text search tests
 {parent=Updates}

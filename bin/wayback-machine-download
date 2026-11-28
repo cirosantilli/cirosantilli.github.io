@@ -85,6 +85,59 @@ def save(path, value):
     temp.replace(path)
 
 
+def migrate_http_status(entry):
+    changed = 'http_status' in entry
+    if changed:
+        entry.setdefault('http', {}).setdefault('status', entry.pop('http_status'))
+    if entry.get('http', {}).get('status') == 200:
+        del entry['http']['status']
+        changed = True
+    if entry.get('http') == {}:
+        del entry['http']
+        return True
+    return changed
+
+
+def original_http(status, headers=None):
+    fields = {}
+    for name, value in (headers or {}).items():
+        name = name.lower()
+        if name.startswith('x-archive-orig-'):
+            name = name.removeprefix('x-archive-orig-')
+            if name in fields:
+                previous = fields[name]
+                value = (previous if isinstance(previous, list) else [previous]) + (
+                    value if isinstance(value, list) else [value])
+            fields[name] = value
+    http = {} if status == 200 else {'status': status}
+    if fields:
+        http['headers'] = dict(sorted(fields.items()))
+    return http
+
+
+def merge_http(previous, observed):
+    if previous and previous.get('status', 200) != observed.get('status', 200):
+        # A CDX-only observation cannot reassign archived headers to a different status.
+        return previous if 'headers' in previous and 'headers' not in observed else observed
+    http = {**previous, **observed}
+    if 'headers' in previous and 'headers' in observed:
+        http['headers'] = {**previous['headers'], **observed['headers']}
+    return http
+
+
+def response_headers(response):
+    # requests joins repeated fields with commas, which is ambiguous for Set-Cookie.
+    headers = dict(response.headers)
+    raw = getattr(response, 'raw', None)
+    if raw is not None:
+        for name in headers:
+            if name.lower().startswith('x-archive-orig-'):
+                values = raw.headers.getlist(name)
+                if len(values) > 1:
+                    headers[name] = values
+    return headers
+
+
 def read_failure_statuses(metadata, path, migrate, reviewed):
     """Extract unresolved URL entries while preserving any saved capture metadata."""
     reviewed.clear()
@@ -99,10 +152,12 @@ def read_failure_statuses(metadata, path, migrate, reviewed):
             group = status.split('-', 1)[0] if isinstance(status, str) else ''
             if group not in ('missing', 'failed', 'recovered') and status != 'petabox':
                 raise ValueError(f'Invalid status for {url} in {path}')
-            if status != group or group == 'recovered' or 'statusNotes' in entry:
-                reviewed[url] = {'status': status}
-                if 'statusNotes' in entry:
-                    reviewed[url]['statusNotes'] = entry.pop('statusNotes')
+            details = {k: entry.pop(k) for k in ('redirect', 'statusNotes') if k in entry}
+            if status == 'missing-other-timestamp' and 'redirect' not in details:
+                if str(details.get('statusNotes', '')).startswith('https://web.archive.org/web/'):
+                    details['redirect'] = details.pop('statusNotes')
+            if status != group or group == 'recovered' or details:
+                reviewed[url] = {'status': status, **details}
             if group != 'recovered':
                 statuses[url] = 'retry' if group == 'failed' else group
             if not entry:
@@ -160,7 +215,7 @@ class FailedDownloads:
                         statuses[requested] = 'missing'
         return statuses
 
-    def update(self, url=None, status=None, capture=None):
+    def update(self, url=None, status=None, capture=None, redirect=None):
         # A different date range or work directory can have its own controller.
         with self.lock_path.open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -173,6 +228,9 @@ class FailedDownloads:
             if version is None or version != self.version:
                 self.meta = json.loads(self.path.read_text()) if version is not None else {}
                 changed = version is None or 'failed_urls' in self.meta or 'missing_urls' in self.meta
+                for entry in self.meta.values():
+                    if isinstance(entry, dict):
+                        changed |= migrate_http_status(entry)
                 self.statuses = read_failure_statuses(self.meta, self.path, self.migrate, self.reviewed)
                 self.version = version
             urls = self.statuses
@@ -199,9 +257,20 @@ class FailedDownloads:
                 else:
                     urls[url] = status
                 changed = True
-            if capture and any(self.meta.get(url, {}).get(k) != v for k, v in capture.items()):
-                self.meta[url] = {**self.meta.get(url, {}), **capture}
-                changed = True
+            if redirect is not None:
+                details = {**self.reviewed.get(url, {}), 'status': 'missing-other-timestamp', 'redirect': redirect}
+                if self.reviewed.get(url) != details:
+                    self.reviewed[url] = details
+                    changed = True
+            if capture:
+                previous = self.meta.get(url, {})
+                updated = {**previous, **capture}
+                if 'http' in capture:
+                    updated['http'] = merge_http(previous.get('http', {}), capture['http'])
+                    migrate_http_status(updated)
+                if updated != previous:
+                    self.meta[url] = updated
+                    changed = True
             if changed:
                 self.version = None
                 save(self.path, with_failure_entries(self.meta, urls, self.reviewed))
@@ -217,7 +286,7 @@ class FailedDownloads:
         # Older runs treated an origin 404 as a missing Wayback replay. Recheck
         # once when the new CDX index supplies a non-200 response code.
         if (status == 'missing' and indexed_status not in (None, '-', '200')
-                and str(entry.get('http_status')) != indexed_status):
+                and str(entry.get('http', {}).get('status')) != indexed_status):
             return None
         return status
 
@@ -294,7 +363,7 @@ def is_archived_response(url, headers):
     headers = requests.structures.CaseInsensitiveDict(headers)
     return (asset_replay_parts(url) is not None and not headers.get('X-Archive-Redirect-Reason')
             and bool(headers.get('Memento-Datetime') or headers.get('X-Archive-Src')
-                     or headers.get('X-Archive-Orig-Location')))
+                     or any(k.lower().startswith('x-archive-orig-') for k in headers)))
 
 
 def css_refs(text):
@@ -409,6 +478,8 @@ class Cache:
         if url and re.fullmatch(r'\d{14}', capture):
             record = dict(url=url, capture=capture, path=str(path.resolve()), source_path=source_path or str(path.resolve()), metadata=metadata, source=source)
             if response:
+                response = dict(response)
+                migrate_http_status(response)
                 record['response'] = response
             with self.lock:
                 self.urls.setdefault(url, []).append(record)
@@ -422,7 +493,8 @@ class Cache:
                     body = meta.with_name(meta.name.removesuffix('.meta.json'))
                     parts = replay_parts(m.get('url', m.get('requested_url', '')), m.get('headers'))
                     if m.get('status') == 200 and body.exists() and parts:
-                        self.add(parts[1], parts[0], body, str(meta), 'scan cache')
+                        self.add(parts[1], parts[0], body, str(meta), 'scan cache',
+                                 response={'http': original_http(200, m.get('headers', {}))})
                 except (ValueError, OSError):
                     continue
         for file in (STATE/'domains').glob('*.json'):
@@ -444,9 +516,11 @@ class Cache:
             if self.dump_responses is None:
                 manifest = DUMP / 'meta.json'
                 entries = json.loads(manifest.read_text()) if manifest.is_file() else {}
-                self.dump_responses = {
-                    entry['path']: {k: entry[k] for k in ('http_status', 'location', 'content_type') if k in entry}
-                    for entry in entries.values() if isinstance(entry, dict) and 'http_status' in entry and 'path' in entry}
+                self.dump_responses = {}
+                for url, entry in entries.items():
+                    if isinstance(entry, dict) and 'path' in entry:
+                        migrate_http_status(entry)
+                        self.dump_responses[url] = {k: entry[k] for k in ('http', 'location', 'content_type') if k in entry}
             for capture in root.iterdir():
                 if not re.fullmatch(r'\d{14}', capture.name) or not capture.is_dir(): continue
                 for file in capture.rglob('*'):
@@ -459,7 +533,7 @@ class Cache:
                         for path in paths:
                             for scheme in ('http', 'https'):
                                 self.add(scheme+'://'+host+'/'+path, capture.name, file, source='existing dump',
-                                         response=self.dump_responses.get(file.relative_to(DUMP).as_posix()))
+                                         response=self.dump_responses.get(capture_url(capture.name, scheme+'://'+host+'/'+path)))
 
     def get(self, url, anchor, max_days=7, start=None, end=None):
         self.load_dump(urlsplit(url).netloc)
@@ -533,6 +607,10 @@ class Unavailable(Exception):
 class CaptureMissing(FileNotFoundError):
     """Wayback confirmed that it has no response for this replay URL."""
     status = 'missing'
+
+    def __init__(self, message, *, redirect=None):
+        super().__init__(message)
+        self.redirect = redirect
 
 
 class PetaboxCapture(CaptureMissing, Unavailable):
@@ -1044,12 +1122,17 @@ class TorSession:
                     timeout_seconds=elapsed if result.returncode == 28 else None)
             status = int(http_code)
             headers = {}
-            for line in head.read_text(errors='replace').splitlines():
+            for line in head.read_bytes().decode('latin-1').split('\n'):
                 if line.startswith('HTTP/'):
                     headers = {}
                 elif ':' in line:
                     key, value = line.split(':', 1)
-                    headers[key.strip()] = value.strip()
+                    key = key.strip().lower()
+                    if key.startswith('x-archive-orig-') and key in headers:
+                        previous = headers[key]
+                        headers[key] = (previous if isinstance(previous, list) else [previous]) + [value.strip()]
+                    else:
+                        headers[key] = value.strip()
             if status in (429, 503) and not is_archived_response(url, headers):
                 retry = next((v for k, v in headers.items() if k.lower() == 'retry-after'), '')
                 try:
@@ -1086,7 +1169,7 @@ class TorSession:
             else:
                 body.replace(destination)
                 content = None
-            return SimpleNamespace(status_code=status, url=url, headers=headers,
+            return SimpleNamespace(status_code=status, url=url, headers=requests.structures.CaseInsensitiveDict(headers),
                                    content=content, request_started_epoch=started,
                                    tor_port=self.port)
 
@@ -1377,6 +1460,7 @@ class ExternalArchive:
         self.last_manifest_write = 0.0
         self.failure_statuses = {}
         self.reviewed = {}
+        self.http_responses = {}
         self.manifest = self.load_manifest()
         self.locations = {}
         self.legacy = {}
@@ -1398,6 +1482,16 @@ class ExternalArchive:
                 # An interrupted write or a removed body does not prevent other
                 # captures from loading. The downloader can recover the entry.
                 continue
+
+    def record_http(self, url, status, headers):
+        parts = replay_parts(url, headers)
+        if parts:
+            actual = capture_url(*parts)
+            previous = self.http_responses.get(actual)
+            http = merge_http(previous or {}, original_http(status, headers))
+            if previous != http:
+                self.http_responses[actual] = http
+                self.uses_dirty = True
 
     def migrate_failures(self, urls):
         statuses = dict.fromkeys(urls, 'retry')
@@ -1428,6 +1522,12 @@ class ExternalArchive:
                 replay = asset_replay_parts(key)
                 if not replay:
                     self.uses_dirty = True  # Older captures were indexed by local path.
+                if replay:
+                    self.uses_dirty |= migrate_http_status(entry)
+                    if 'http' in entry:
+                        self.http_responses[key] = entry.pop('http')
+                    if not entry:
+                        continue
                 for metadata in entry.get('captures', [entry]):
                     relative = metadata['path'] if replay else key
                     capture = Path(relative).parts[1]
@@ -1533,6 +1633,9 @@ class ExternalArchive:
             captures[url].append(compact_capture(path, row))
         # Redirects can give the same request more than one saved destination.
         stored = {url: rows[0] if len(rows) == 1 else {'captures': rows} for url, rows in captures.items()}
+        for url, http in self.http_responses.items():
+            if http:
+                stored.setdefault(url, {})['http'] = http
         stored = with_failure_entries(stored, self.failure_statuses, self.reviewed)
         atomic_write(self.manifest_path, (json.dumps(stored, indent=2, sort_keys=True) + '\n').encode())
         self.uses_dirty = False
@@ -1838,12 +1941,12 @@ class AssetStore:
         self.archive = archive
         self.db = archive.db
         self.selection = selection
-        self.site_scopes = {}
+        self.active_scope = threading.local()
         self.lock = threading.RLock()
         self.fetch_locks = WeakValueDictionary()
 
     def site_selection(self, site):
-        return self.selection + self.site_scopes.get(site, '')
+        return self.selection + getattr(self.active_scope, 'value', '')
 
     def record_failure(self, url, status):
         # Capture entries and failures share one manifest and one writer lock.
@@ -1966,6 +2069,7 @@ class AssetStore:
         result = set()
         for row in rows:
             site = row['domain']
+            self.active_scope.value = row.get('date_scope', '')
             if site not in origins and known == failed:
                 continue
             if not self.outcome(site):
@@ -1980,7 +2084,7 @@ class AssetStore:
                             self.discover(site, record['original_url'], record['capture'], record['path'],
                                           record['content_type'], external=True)
             if any(capture_url(job[2], job[1]) in failed for job in self.jobs(site, unfinished=True)):
-                result.add(site)
+                result.add(checkpoint_name(row))
         return result
 
     def cached_capture(self, original, capture):
@@ -2086,21 +2190,24 @@ class MirrorWorker:
             return self.stage / path.relative_to(MIRROR)
         return path
 
-    def record_download(self, url, status, offline=False, indexed_status=None):
+    def record_download(self, url, status, offline=False, indexed_status=None, redirect=None):
         if status and (offline or STOP.is_set()):
             return
         if self.cache.failed_downloads:
             evidence = None
-            if indexed_status and indexed_status.isdigit() and indexed_status != '200':
-                evidence = {'http_status': int(indexed_status)}
-            self.cache.failed_downloads.update(url, status, capture=evidence)
+            if indexed_status and indexed_status.isdigit():
+                evidence = {'http': original_http(int(indexed_status))}
+            self.cache.failed_downloads.update(url, status, capture=evidence, redirect=redirect)
 
     @contextmanager
     def track_download(self, url, offline=False, indexed_status=None):
         try:
             yield
         except (OSError, ValueError) as error:
-            self.record_download(url, error.status if isinstance(error, CaptureMissing) else 'retry', offline, indexed_status)
+            if isinstance(error, CaptureMissing):
+                self.record_download(url, error.status, offline, indexed_status, redirect=error.redirect)
+            else:
+                self.record_download(url, 'retry', offline, indexed_status)
             raise
         else:
             self.record_download(url, None)
@@ -2142,7 +2249,7 @@ class MirrorWorker:
                 report_download(url)
                 transfer_started = time.monotonic()
                 response = self.session.get(url, timeout=(20,45), allow_redirects=False, stream=True)
-                meta.update(status=response.status_code, headers=dict(response.headers))
+                meta.update(status=response.status_code, headers=response_headers(response))
                 length = 0
                 try:
                     with body_path.open('wb') as partial:
@@ -2162,14 +2269,14 @@ class MirrorWorker:
             size = body_path.stat().st_size
             with body_path.open('rb') as stream:
                 data = stream.read(16384) if to_disk else stream.read()
-            meta.update(status=response.status_code, headers=dict(response.headers), bytes=size)
+            meta.update(status=response.status_code, headers=meta.get('headers') or response_headers(response), bytes=size)
             if not to_disk: meta['sha256'] = key_bytes(data)
             if size > remaining: raise ValueError('individual file/site download size limit')
             outcome = response.status_code
             if (response.status_code == 429 or response.status_code >= 500) and not is_archived_response(url, response.headers):
                 raise DeferredFetch(f'Archive HTTP {response.status_code}',
                                     retry_in_pass=response.status_code not in (429, 503))
-            return response.status_code, dict(response.headers), data, body_path, meta_path
+            return response.status_code, meta['headers'], data, body_path, meta_path
         except InterruptedError as error:
             STOP.set();meta['error']=str(error)
             outcome = 'stopped'
@@ -2245,7 +2352,7 @@ class MirrorWorker:
             cached = self.cache.get(item['url'], capture, max_days=0 if item.get('capture') else 7,
                                     start=getattr(self.args, 'start', None), end=getattr(self.args, 'end', None))
             if cached and (not expected or expected == '-' or
-                           str(cached.get('response', {}).get('http_status', 200)) == expected):
+                           str(cached.get('response', {}).get('http', {}).get('status', 200)) == expected):
                 return cached
         url = 'https://web.archive.org/web/'+capture+'id_/'+item['url']
         if self.cache.failed_downloads:
@@ -2271,13 +2378,16 @@ class MirrorWorker:
                 parts = replay_parts(url,headers)
                 if not parts: raise ValueError('No actual capture timestamp')
                 record = dict(url=parts[1],capture=parts[0],path=str(path),metadata=str(meta),source='Wayback download')
+                details = {'http': original_http(status, headers)}
+                record['response'] = details
                 if status != 200:
                     headers = requests.structures.CaseInsensitiveDict(headers)
-                    details = {'http_status': status}
                     if mime := headers.get('Content-Type'):
                         details['content_type'] = mime
                     if 300 <= status < 400:
                         location = headers.get('X-Archive-Orig-Location')
+                        if isinstance(location, list):
+                            location = location[0]
                         if not location and headers.get('Location'):
                             location = headers['Location']
                             target = urljoin(WAYBACK + '/', location)
@@ -2287,7 +2397,6 @@ class MirrorWorker:
                                     location += '#' + fragment
                         if location:
                             details['location'] = location
-                    record['response'] = details
                 if getattr(self.args, 'mode', None) != 'cdx':
                         self.cache.add(parts[1],parts[0],path,str(meta),'Wayback download',response=record.get('response'))
                 return record
@@ -2302,7 +2411,8 @@ class MirrorWorker:
                     target = replay_parts(url)
                     if (target and target[0] != capture and same_resource(item['url'], target[1])
                             and headers.get('X-Archive-Redirect-Reason') == 'found capture at ' + target[0]):
-                        raise CaptureMissing(f"Exact capture {capture} unavailable: Wayback selected {target[0]} for {target[1]}")
+                        raise CaptureMissing(f"Exact capture {capture} unavailable: Wayback selected {target[0]} for {target[1]}",
+                                             redirect=url)
                 continue
             if status in (404,410): raise CaptureMissing('Not archived: HTTP '+str(status))
             raise DeferredFetch(f'Archive access failed: HTTP {status}', retry_in_pass=False)
@@ -2413,7 +2523,7 @@ class MirrorWorker:
         state['index']=dict(status='saved',rows=len(rows),possibly_truncated=len(rows)>=self.args.index_limit,metadata=str(meta))
 
     def run_site(self,row,offline=False):
-        domain=row['domain'];state_path=STATE/'domains'/(domain+'.json')
+        domain=row['domain'];state_path=STATE/'domains'/(checkpoint_name(row)+'.json')
         state=json.loads(state_path.read_text()) if state_path.exists() else None
         start, end = self.args.start, self.args.end
         if state is None or state.get('date_scope') != row.get('date_scope'):
@@ -2425,6 +2535,7 @@ class MirrorWorker:
             state=dict(domain=domain,date_scope=row.get('date_scope'),anchor=anchor,homepage=normalize(url,url),items={},requests=0,bytes=0,files=0,html_pages=0,index={'status':'pending'})
             self.add(state,url,'homepage',url)
             if source and Path(source).exists(): self.cache.add(url,anchor,Path(source),source='scan homepage')
+        state['window_id'] = checkpoint_name(row)
         state.setdefault('downloaded_bytes',0)
         if not self.args.index_limit:
             state['index']['status']='disabled'
@@ -2583,8 +2694,11 @@ class MirrorWorker:
                 ledger = self.cache.failed_downloads
                 ledger.update()
                 entry = ledger.meta.get(capture_url(stamp, original), {})
-                needs_response = not entry.get('path') or str(entry.get('http_status')) != http_status
+                needs_response = not entry.get('path') or str(entry.get('http', {}).get('status')) != http_status
             if not needs_response:
+                if http_status and http_status.isdigit() and self.cache.failed_downloads:
+                    self.cache.failed_downloads.update(capture_url(stamp, original), capture={
+                        'path': published_path.relative_to(MIRROR).as_posix(), 'http': original_http(int(http_status))})
                 if store:
                     store.discover(state['domain'], original, stamp, destination, source_path=published_path)
                 return destination
@@ -2593,7 +2707,7 @@ class MirrorWorker:
         elif offline:
             result = self.cache.get(original, stamp, max_days=0)
             if result is None or (http_status and http_status.isdigit()
-                                  and str(result.get('response', {}).get('http_status', 200)) != http_status):
+                                  and str(result.get('response', {}).get('http', {}).get('status', 200)) != http_status):
                 raise DeferredFetch('Capture missing from offline cache')
         else:
             result = self.fetch(dict(record, exact=True, http_status=http_status), state)
@@ -2611,7 +2725,6 @@ class MirrorWorker:
         destination.parent.mkdir(parents=True, exist_ok=True)
         # The worker response is already complete. Publish it atomically, including
         # when a subdomain was also requested as a separate input domain.
-        self.save_response_metadata(result, published_path)
         try:
             os.link(source, destination)
         except FileExistsError:
@@ -2629,6 +2742,7 @@ class MirrorWorker:
                     pass
             finally:
                 stage.unlink(missing_ok=True)
+        self.save_response_metadata(result, published_path)
         if store:
             mime = ''
             if result.get('metadata'):
@@ -2681,11 +2795,12 @@ class MirrorWorker:
 
     def retry_captures(self, row, urls, indexes=()):
         domain = row['domain']
-        checkpoint = STATE/'domains'/(domain + '.json')
+        checkpoint = STATE/'domains'/(checkpoint_name(row) + '.json')
         saved = json.loads(checkpoint.read_text()) if checkpoint.exists() else {}
         same_scope = bool(saved) and saved.get('date_scope') == row.get('date_scope')
         state = saved if same_scope else dict(date_scope=row.get('date_scope'))
         state.setdefault('domain', domain)
+        state['window_id'] = checkpoint_name(row)
         state.setdefault('items', {})
         state.setdefault('files', 0)
         state.setdefault('bytes', 0)
@@ -2810,6 +2925,10 @@ class MirrorWorker:
                 except ValueError as error:
                     raise LimitReached(str(error)) from error
                 headers = requests.structures.CaseInsensitiveDict(headers)
+                error = archive_error(read_body(path, 16384)) if status == 200 else None
+                if not error and (status == 200 or is_archived_response(url, headers)):
+                    with store.lock:
+                        store.archive.record_http(url, status, headers)
                 if status in (301, 302, 303, 307, 308) and headers.get('Location'):
                     url = urljoin(url, headers['Location'])
                     if url.startswith('http://web.archive.org/'):
@@ -2817,10 +2936,9 @@ class MirrorWorker:
                     continue
                 if status in (404, 410, 451):
                     raise Unavailable(f'HTTP {status}')
-                error = archive_error(read_body(path, 16384)) if status == 200 else 'failed'
                 if error == 'petabox':
                     raise PetaboxCapture()
-                if error:
+                if status != 200 or error:
                     raise Transient(f'Unusable Wayback response (HTTP {status})')
                 return url, headers, path
             raise Transient('Wayback redirect limit')
@@ -2870,7 +2988,7 @@ class MirrorWorker:
             state['status'] = 'pending'
         elif counts.get('missing') and state['status'] == 'complete':
             state['status'] = 'partial'
-        save(STATE/'domains'/(site+'.json'), state)
+        save(STATE/'domains'/(checkpoint_name(state)+'.json'), state)
 
 
 class CDXWorker(MirrorWorker):
@@ -2887,7 +3005,8 @@ class CDXWorker(MirrorWorker):
         ledger = self.cache.failed_downloads
         if not cursor and ledger and ledger.status(index_url) == 'empty':
             return dict(rows=[], next=None, generation=state['generation'])
-        path = STATE / 'indexes' / state['domain'] / (key(cursor) + '.json')
+        page_key = cursor if checkpoint_name(state) == state['domain'] else checkpoint_name(state) + '/' + cursor
+        path = STATE / 'indexes' / state['domain'] / (key(page_key) + '.json')
         if path.exists():
             page = json.loads(path.read_text())
             if page['generation'] == state['generation'] and (offline or page.get('all_statuses')):
@@ -2911,12 +3030,12 @@ class CDXWorker(MirrorWorker):
 
     def run_site(self, row, offline=False):
         domain = row['domain']
-        path = STATE / 'domains' / (domain + '.json')
+        path = STATE / 'domains' / (checkpoint_name(row) + '.json')
         previous = json.loads(path.read_text()) if path.exists() else {}
         generation = previous.get('generation', time.time_ns())
         if previous.get('date_scope') != row.get('date_scope') or (previous.get('status') == 'complete' and not offline):
             generation = time.time_ns()  # Include newly indexed captures on a later run.
-        state = dict(domain=domain, date_scope=row.get('date_scope'), generation=generation, status='pending', items={},
+        state = dict(domain=domain, window_id=checkpoint_name(row), date_scope=row.get('date_scope'), generation=generation, status='pending', items={},
                      requests=0, files=0, bytes=0, downloaded_bytes=0)
         save(path, state)
         cursor = ''
@@ -2989,7 +3108,7 @@ def local_capture_urls(row):
                         except ValueError:
                             continue
                         urls[rel] = original
-            checkpoint = folder/'domains'/(site+'.json')
+            checkpoint = folder/'domains'/(checkpoint_name(row)+'.json')
             if run.name.startswith('crawl-') and checkpoint.is_file():
                 for item in json.loads(checkpoint.read_text()).get('items', {}).values():
                     if item.get('status') == 'saved':
@@ -3070,18 +3189,60 @@ def read_date_config(path, legacy=False):
         domain = domain_rows([(1, name)])[0]['domain'].removeprefix('www.')
         if name.lower().rstrip('.').removeprefix('www.') != domain or domain in result:
             raise ValueError(f'Invalid or duplicate config domain: {name}')
-        if (not isinstance(rule, dict) or not rule.keys() & {lower, upper}
-                or rule.keys() - {lower, upper, lower + 'Notes', upper + 'Notes'}):
-            raise ValueError(f'{name}: expected {lower} and/or {upper}')
-        for bound in (lower, upper):
-            if bound + 'Notes' in rule and bound not in rule:
-                raise ValueError(f'{name}: {bound}Notes requires {bound}')
-        result[domain] = bounds(rule)
-        start, end = result[domain]
-        start, end = start or defaults[0], end or defaults[1]
-        if start and end and start > end:
-            raise ValueError(f'{name}: empty capture window')
+        windows = rule if isinstance(rule, list) and not legacy else [rule]
+        if not windows:
+            raise ValueError(f'{name}: expected at least one capture window')
+        result[domain] = []
+        for rule in windows:
+            if (not isinstance(rule, dict) or not rule.keys() & {lower, upper}
+                    or rule.keys() - {lower, upper, lower + 'Notes', upper + 'Notes'}):
+                raise ValueError(f'{name}: expected {lower} and/or {upper}')
+            for bound in (lower, upper):
+                if bound + 'Notes' in rule and bound not in rule:
+                    raise ValueError(f'{name}: {bound}Notes requires {bound}')
+            window = bounds(rule)
+            start, end = window
+            start, end = start or defaults[0], end or defaults[1]
+            if start and end and start > end:
+                raise ValueError(f'{name}: empty capture window')
+            result[domain].append(window)
     return defaults, result
+
+
+def date_window_rows(row, ranges, default_start, default_end, cli_start, cli_end):
+    """Merge overlapping inclusive windows, then intersect each with the CLI bounds."""
+    intervals = sorted(((lo or default_start, hi or default_end) for lo, hi in ranges),
+                       key=lambda pair: pair[0] or '')
+    merged = []
+    for start, end in intervals:
+        if start and end and start > end:
+            continue
+        if merged and (not start or not merged[-1][1] or start <= merged[-1][1]):
+            prev_start, prev_end = merged[-1]
+            merged[-1] = (prev_start, max(end, prev_end) if end and prev_end else None)
+        else:
+            merged.append((start, end))
+    jobs = []
+    for index, (start, end) in enumerate(merged):
+        if cli_start:
+            start = max(start or cli_start, cli_start)
+        if cli_end:
+            end = min(end or cli_end, cli_end)
+        if start and end and start > end:
+            continue
+        job = dict(row, start=start, end=end)
+        span = f'{start or "any"}-{end or "any"}'
+        if (start, end) != (default_start, default_end):
+            job['date_scope'] = '/' + span
+        # The latest window can reuse the existing single-window checkpoint.
+        if index < len(merged) - 1:
+            job['window_id'] = key(row['domain'] + '/' + span)
+        jobs.append(job)
+    return jobs
+
+
+def checkpoint_name(row):
+    return row.get('window_id', row['domain'])
 
 
 def key_bytes(data): return hashlib.sha256(data).hexdigest()
@@ -3152,7 +3313,10 @@ def domain_rows(entries):
 CLI_EPILOG = """\
 Captures are saved as HOST/TIMESTAMP/PATH under the output directory.
 
-Some necessary output metadata goes to a meta.json file.
+Each mirror records capture metadata in meta.json. http.status is the numeric
+HTTP status and is omitted for 200. http.headers contains fields replayed with X-Archive-Orig-,
+using lowercase names without the prefix and arrays for repeated fields.
+A redirect and its destination each use their own timestamped URL.
 
 The script also records clearly any failed download attempts so that those can be retried
 later. A replay of the US Petabox landing page is recorded as "petabox" and skipped like "missing".
@@ -3171,6 +3335,7 @@ meta.json status glossary
   Unavailable captures skipped on later runs
     missing                     No usable capture was found.
     missing-other-timestamp     Wayback selected a different capture date.
+                                The redirect field holds the Wayback target URL.
     missing-http-404            Replay returned HTTP 404 Not Found.
     missing-http-410            Replay returned HTTP 410 Gone.
     missing-html-for-image      An image request returned an HTML page.
@@ -3211,7 +3376,7 @@ def main():
                         help='List captures in CDX (default), or crawl links from a homepage')
     configs = parser.add_mutually_exclusive_group()
     configs.add_argument('--config', type=Path, metavar='JSON',
-                         help='Inclusive default from/to dates and per-domain overrides under domains. '
+                         help='Inclusive default from/to dates. Each domains entry accepts a date object or a list of date objects. '
                               'Explicit --from/--to bounds limit domain overrides.')
     configs.add_argument('--skip-file', type=Path, metavar='JSON',
                         help='Per-domain date exceptions with optional beforeNotes and afterNotes. '
@@ -3317,23 +3482,6 @@ def main():
         rows.extend(unique.values())
         if args.sort:
             rows.sort(key=lambda row: row['domain'])
-        for row in rows:
-            host = row['domain']
-            # The most specific configured domain applies to its subdomains.
-            rule = None
-            while '.' in host and rule is None:
-                rule = rules.get(host)
-                host = host.partition('.')[2]
-            start, end = args.start, args.end
-            if rule:
-                lower, upper = rule
-                if lower:
-                    start = max(lower, cli_start or lower)
-                if upper:
-                    end = min(upper, cli_end or upper)
-                if (start, end) != (args.start, args.end):
-                    row['date_scope'] = f'/{start or "any"}-{end or "any"}'
-            row.update(start=start, end=end)
     except (OSError, ValueError) as error: parser.error(str(error))
     if args.domain:
         selected = {d.lower().rstrip('.') for d in args.domain}
@@ -3364,11 +3512,23 @@ def main():
     DUMP = (args.cache_dump or MIRROR).resolve()
     RATE_DIR = args.rate_dir.resolve() if args.rate_dir else BASE/'tor-top'
     ANCHOR = now if timestamp_key == 'latest' else args.timestamp
-    windows = {r['domain']: cdx_dates(r['start'], r['end']) for r in rows if r.get('date_scope')}
-    skipped_dates = [r['domain'] for r in rows if r['start'] and r['end'] and r['start'] > r['end']]
-    if skipped_dates:
-        excluded = set(skipped_dates)
-        rows = [r for r in rows if r['domain'] not in excluded]
+    windows = {}
+    skipped_dates = []
+    window_rows = []
+    for row in rows:
+        host = row['domain']
+        while '.' in host and host not in rules:
+            host = host.partition('.')[2]
+        ranges = rules.get(host, [(None, None)])
+        jobs = date_window_rows(row, ranges, args.start, args.end, cli_start, cli_end)
+        if len(ranges) > 1:
+            windows[row['domain']] = [cdx_dates(job['start'], job['end']) for job in jobs]
+        elif jobs and jobs[0].get('date_scope'):
+            windows[row['domain']] = cdx_dates(jobs[0]['start'], jobs[0]['end'])
+        if not jobs:
+            skipped_dates.append(row['domain'])
+        window_rows.extend(jobs)
+    rows = window_rows
     selected_rows = rows
     skipped = []
     if args.failed_only:
@@ -3382,14 +3542,16 @@ def main():
                 continue
             if args.download_external_assets:
                 row['skip_external'] = True
-            skipped.append(domain)
+            skipped.append(checkpoint_name(row))
         excluded = set(skipped)
-        rows = [r for r in rows if r['domain'] not in excluded]
+        rows = [r for r in rows if checkpoint_name(r) not in excluded]
     settings = {k: str(v) if isinstance(v,Path) else v for k,v in vars(args).items()}
-    plan = dict(options=settings, domains=len(rows), skipped_existing=len(skipped),
-                first_domains=[r['domain'] for r in rows[:10]], output=str(MIRROR), state=str(STATE))
+    domain_names = list(dict.fromkeys(r['domain'] for r in rows))
+    skipped_count = len({r['domain'] for r in selected_rows} - set(domain_names)) if skipped else 0
+    plan = dict(options=settings, domains=len(domain_names), skipped_existing=skipped_count,
+                first_domains=domain_names[:10], output=str(MIRROR), state=str(STATE))
     if args.failed_only:
-        plan.update(eligible_domains=len(selected_rows))
+        plan.update(eligible_domains=len({r['domain'] for r in selected_rows}))
         del plan['domains'], plan['first_domains']
     if args.config or args.skip_file:
         plan.update(domain_date_windows=windows, skipped_by_date=skipped_dates)
@@ -3409,7 +3571,7 @@ def main():
             print('No failed URLs in the selected domains and date ranges.')
             return
         if not skipped: return
-        print(f'All {len(skipped)} input domains already exist in the mirror.')
+        print(f'All {skipped_count} input domains already exist in the mirror.')
         return
     if not args.offline and (args.tor or args.ports) and not shutil.which('curl'):
         parser.error('Tor mode requires curl')
@@ -3444,8 +3606,6 @@ def main():
             if not args.download_external_assets_only:
                 cache.failed_downloads = FailedDownloads(MIRROR, STATE)
             cache.external = store
-            if store:
-                store.site_scopes = {r['domain']: r['date_scope'] for r in selected_rows if r.get('date_scope')}
             repair_jobs = final_retry_jobs(selected_rows, cache, args.failed_only) if not rows else None
             if not rows and not repair_jobs:
                 print('No failed URLs in the selected domains and date ranges.')
@@ -3501,7 +3661,15 @@ def final_retry_jobs(selected_rows, cache, include_indexes=False):
     indexes = defaultdict(list)
     if cache.failed_downloads:
         cache.failed_downloads.update()
-        by_specificity = sorted(selected_rows, key=lambda row: -len(row['domain']))
+        by_domain = defaultdict(list)
+        for row in selected_rows:
+            by_domain[row['domain']].append(row)
+        by_specificity = sorted(by_domain, key=len, reverse=True)
+
+        def matching_windows(host):
+            domain = next((d for d in by_specificity if family(host, d)), None)
+            return by_domain.get(domain, ())
+
         for url, status in cache.failed_downloads.statuses.items():
             if status != 'retry':
                 continue
@@ -3509,21 +3677,22 @@ def final_retry_jobs(selected_rows, cache, include_indexes=False):
             if capture:
                 stamp, original = capture
                 host = urlsplit(original).hostname or ''
-                row = next((r for r in by_specificity if family(host, r['domain'])), None)
-                if row and in_date_range(stamp, row['start'], row['end']):
-                    retry_urls[row['domain']].append((url, stamp, original))
+                for row in matching_windows(host):
+                    if in_date_range(stamp, row['start'], row['end']):
+                        retry_urls[checkpoint_name(row)].append((url, stamp, original))
             elif include_indexes and url.startswith('https://web.archive.org/cdx/search/cdx?'):
                 params = dict(parse_qsl(urlsplit(url).query))
                 target = params.get('url', '')
                 host = urlsplit(target if '://' in target else '//' + target).hostname or ''
-                row = next((r for r in by_specificity if family(host, r['domain'])), None)
-                if (row and (not row['start'] or params.get('from', '') >= row['start'])
-                        and (not row['end'] or params.get('to', '9') <= row['end'])):
-                    indexes[row['domain']].append(url)
+                for row in matching_windows(host):
+                    if ((not row['start'] or params.get('from', '') >= row['start'])
+                            and (not row['end'] or params.get('to', '9') <= row['end'])):
+                        indexes[checkpoint_name(row)].append(url)
     external_rows = [row for row in selected_rows if not row.get('skip_external')]
     external_sites = cache.external.sites_with_failed_assets(external_rows) if cache.external and external_rows else set()
-    return [(row, retry_urls[row['domain']], indexes[row['domain']]) for row in selected_rows
-            if row['domain'] in retry_urls or row['domain'] in indexes or row['domain'] in external_sites]
+    needed = retry_urls.keys() | indexes.keys() | external_sites
+    return [(row, retry_urls[checkpoint_name(row)], indexes[checkpoint_name(row)]) for row in selected_rows
+            if checkpoint_name(row) in needed]
 
 
 def run_downloads(args, rows, plan, cache, selected_rows, repair_jobs=None):
@@ -3536,9 +3705,14 @@ def run_downloads(args, rows, plan, cache, selected_rows, repair_jobs=None):
         print('Failed URL repair:', len(repair_jobs), 'domain(s)', flush=True)
     else:
         order = 'alphabetical order' if args.sort else 'input order'
-        print('Domains:', len(rows), f'({order}; download only)', flush=True)
+        print('Domains:', plan['domains'], f'({order}; download only)', flush=True)
     count = 1 if args.offline else len(args.ports) if args.ports else args.workers
     local = threading.local(); counter = iter(range(count)); assignment = threading.Lock()
+    site_windows = defaultdict(list)
+    for row in rows:
+        site_windows[row['domain']].append(row)
+    ready_to_publish = set()
+
     def publish(row):
         stage = domain_stage(row)
         if stage.is_dir():
@@ -3552,6 +3726,8 @@ def run_downloads(args, rows, plan, cache, selected_rows, repair_jobs=None):
             with assignment: number = next(counter)
             worker_class = CDXWorker if args.mode == 'cdx' else MirrorWorker
             local.worker = worker_class(copy(args),cache,number)
+        if external_store:
+            external_store.active_scope.value = row.get('date_scope', '')
         local.worker.args.start, local.worker.args.end = row['start'], row['end']
         return local.worker
 
@@ -3564,13 +3740,13 @@ def run_downloads(args, rows, plan, cache, selected_rows, repair_jobs=None):
                 local.worker.stage = domain_stage(row)
             if args.download_external_assets_only and not row.get('external_only'):
                 count = external_store.scan_local_captures(row)
-                state = dict(domain=row['domain'], status='complete' if count else 'partial', requests=0,
+                state = dict(domain=row['domain'], window_id=checkpoint_name(row), status='complete' if count else 'partial', requests=0,
                              downloaded_bytes=0, files=0, bytes=0, items={}, local_captures=count)
                 if not count:
                     state['reason'] = 'No local primary captures in the selected dates'
                     report(f"{row['domain']}: {state['reason']}")
             elif row.get('external_only'):
-                state = json.loads((STATE/'domains'/(row['domain']+'.json')).read_text())
+                state = json.loads((STATE/'domains'/(checkpoint_name(row)+'.json')).read_text())
                 if not external_store.outcome(row['domain']):
                     # The primary checkpoint survived deletion of the temporary external queue.
                     external_store.scan_local_captures(row)
@@ -3584,11 +3760,17 @@ def run_downloads(args, rows, plan, cache, selected_rows, repair_jobs=None):
                 local.worker.finish_external_assets(state, args.offline)
                 row['external_only'] = state['status'] == 'pending' and state['primary_status'] in ('partial', 'complete')
             if args.skip_existing and state['status'] in ('complete', 'partial'):
-                publish(row)
-            (STATE/'errors'/(row['domain']+'.json')).unlink(missing_ok=True)
+                # A published directory makes the whole site skippable on restart.
+                with LOCK:
+                    ready_to_publish.add(checkpoint_name(row))
+                    group = site_windows[row['domain']]
+                    if all(checkpoint_name(part) in ready_to_publish for part in group):
+                        for part in group:
+                            publish(part)
+            (STATE/'errors'/(checkpoint_name(row)+'.json')).unlink(missing_ok=True)
             return state['status']
         except Exception as error:
-            save(STATE/'errors'/(row['domain']+'.json'),dict(error=str(error),type=type(error).__name__))
+            save(STATE/'errors'/(checkpoint_name(row)+'.json'),dict(error=str(error),type=type(error).__name__))
             print('SITE ERROR',row['domain'],str(error),flush=True)
             return None
     interrupted = False
@@ -3599,7 +3781,7 @@ def run_downloads(args, rows, plan, cache, selected_rows, repair_jobs=None):
     signal.signal(signal.SIGTERM, stop)
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=count)
     emergency_stop = args.tor_sockets[0].parent/'stop' if args.tor_sockets else None
-    domains=[r['domain'] for r in rows]
+    domains = [checkpoint_name(r) for r in rows]
     retries_ok = True
     try:
         def check_stop():
@@ -3637,12 +3819,24 @@ def run_downloads(args, rows, plan, cache, selected_rows, repair_jobs=None):
         STOP.set()
         executor.shutdown(wait=True,cancel_futures=True)
         if args.skip_existing:
-            for row in rows:
-                domain = row['domain']
-                stage = domain_stage(row)
-                if stopped_early and stage.is_dir():
-                    shutil.rmtree(stage)
-                elif not stopped_early and not (STATE/'errors'/(domain+'.json')).exists():
+            for group in site_windows.values():
+                if stopped_early:
+                    for row in group:
+                        stage = domain_stage(row)
+                        if stage.is_dir():
+                            shutil.rmtree(stage)
+                    continue
+                if not any(domain_stage(row).is_dir() for row in group):
+                    continue
+                names = [checkpoint_name(row) + '.json' for row in group]
+                if any((STATE/'errors'/name).exists() for name in names):
+                    continue
+                if len(group) > 1:
+                    checkpoints = [STATE/'domains'/name for name in names]
+                    if not all(p.exists() and json.loads(p.read_text()).get('status') in ('complete', 'partial')
+                               for p in checkpoints):
+                        continue
+                for row in group:
                     publish(row)
         summary()
     print('Download status:', (STATE/'status.json').read_text(), flush=True)

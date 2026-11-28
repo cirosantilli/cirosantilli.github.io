@@ -136,7 +136,12 @@ def manifest_paths(entries):
             relative = row.get('path')
             if not isinstance(relative, str) or Path(relative).parts[1:2] != (stamp,):
                 continue
-            yield relative, {**row, 'original_url': row.get('original_url', requested), 'request_url': requested}
+            original = row.get('original_url', requested)
+            if original != requested:
+                # The file contains the destination's body, even when the request was a redirect.
+                destination = entries.get(f'https://web.archive.org/web/{stamp}id_/{original}', {})
+                row = {**row, 'http': destination.get('http', {})}
+            yield relative, {**row, 'original_url': original, 'request_url': requested}
 
 
 class Archive:
@@ -162,7 +167,7 @@ class Archive:
                         else content_type(path, url, metadata))
                 response = metadata if isinstance(metadata, dict) else {}
                 files[path] = Capture(url, stamp, path, mime, 'html' in mime,
-                                      response.get('http_status', 200), response.get('location', ''))
+                                      response.get('http', {}).get('status', response.get('http_status', 200)), response.get('location', ''))
             record = files[path]
             records[key].setdefault(stamp, record)
             if alias and canonical(alias): records[canonical(alias)].setdefault(stamp, record)
