@@ -88,6 +88,8 @@ class Capture:
     path: Path
     mime: str
     is_html: bool
+    http_status: int = 200
+    location: str = ''
 
 
 def content_type(path, original, metadata=None):
@@ -158,7 +160,9 @@ class Archive:
             if path not in files:
                 mime = (declared_mime if declared_mime and re.fullmatch(r'[\x20-\x7e]+', declared_mime)
                         else content_type(path, url, metadata))
-                files[path] = Capture(url, stamp, path, mime, 'html' in mime)
+                response = metadata if isinstance(metadata, dict) else {}
+                files[path] = Capture(url, stamp, path, mime, 'html' in mime,
+                                      response.get('http_status', 200), response.get('location', ''))
             record = files[path]
             records[key].setdefault(stamp, record)
             if alias and canonical(alias): records[canonical(alias)].setdefault(stamp, record)
@@ -193,7 +197,7 @@ class Archive:
                     continue
                 if index.name == 'meta.json' and isinstance(row, dict):
                     url, mime = infer_capture(parts)
-                    add(root, row.get('original_url', url), parts[1], path, alias=row.get('request_url'),
+                    add(root, row.get('original_url', url), parts[1], path, metadata=row, alias=row.get('request_url'),
                         declared_mime=row.get('content_type', mime))
                 elif isinstance(row, str):
                     add(root, row, parts[1], path)
@@ -374,13 +378,15 @@ class Handler(BaseHTTPRequestHandler):
     def send(self, status, data, mime='text/html; charset=utf-8', extra=None):
         self.send_response(status)
         self.send_header('Content-Type', mime)
-        self.send_header('Content-Length', str(len(data)))
+        body_allowed = status >= 200 and status not in (204, 304)
+        if body_allowed:
+            self.send_header('Content-Length', str(len(data)))
         self.send_header('Cache-Control', 'no-store')
         self.send_header('Content-Security-Policy', "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; form-action 'none'; frame-src 'self';")
         self.send_header('Referrer-Policy', 'same-origin')
         for name, value in (extra or {}).items(): self.send_header(name, value)
         self.end_headers()
-        if self.command != 'HEAD':
+        if body_allowed and self.command != 'HEAD':
             try: self.wfile.write(data)
             except (BrokenPipeError, ConnectionResetError): pass
 
@@ -442,7 +448,12 @@ class Handler(BaseHTTPRequestHandler):
         elif mime.split(';')[0] == 'text/css':
             data = rewrite_css(decode(data, mime), record.url, stamp).encode()
             mime = 'text/css; charset=utf-8'
-        self.send(200, data, mime, {'X-Archive-Capture': record.stamp})
+        headers = {'X-Archive-Capture': record.stamp}
+        if record.location and 300 <= record.http_status < 400:
+            target = urljoin(record.url, record.location)
+            if canonical(target):
+                headers['Location'] = replay_url(target, record.stamp, record.url)
+        self.send(record.http_status, data, mime, headers)
 
 
 def main():

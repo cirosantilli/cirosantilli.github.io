@@ -33,8 +33,7 @@ for index in "${!domains[@]}"; do
   domain=${domains[index]}
   printf 'DOMAIN: %s (%d/%d)\n' "$domain" "$((index + 1))" "${#domains[@]}"
   if "$script_dir/../bin/wayback-machine-download" --output "${2:-.}" \
-      --from 20030101000000 --to 20140101000000 \
-      --skip-file "$script_dir/../../cia-2010-websites-dump/skip.json" "$domain"; then
+      --config "$script_dir/../../cia-2010-websites-dump/config.json" "$domain"; then
     continue
   else
     status=$?
