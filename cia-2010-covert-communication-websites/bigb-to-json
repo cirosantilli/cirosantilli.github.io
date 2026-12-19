@@ -70,7 +70,7 @@ def website(cells):
             original = replay[1]
             page = urlsplit(original if '://' in original else '//' + original)
             if ((page.hostname or '').removeprefix('www.') == domain.lower()
-                    and re.fullmatch(r'/?(?:index\.(?:html?|php|aspx?)|default\.(?:html?|aspx?))?', page.path, re.I)):
+                    and re.fullmatch(r'/?(?:index\.(?:html?|php|aspx?)|default\.(?:html?|aspx?)|home\.html?)?', page.path, re.I)):
                 row.setdefault('archive', url)
     row.update(comms_fields(domain, types, links))
     if pages:

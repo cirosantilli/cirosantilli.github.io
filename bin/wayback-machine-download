@@ -8,7 +8,7 @@ quickly and without missing anything.
 import argparse
 import calendar
 from collections import defaultdict, deque
-from copy import copy
+from copy import copy, deepcopy
 import concurrent.futures
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
@@ -44,6 +44,11 @@ from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit, urlencode, un
 from weakref import WeakValueDictionary
 
 import requests
+
+# scan-light and the offline fixtures also load this executable by filename.
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import wayback_metadata
 
 BASE = Path.cwd()
 STATE = BASE / 'site-review'
@@ -191,16 +196,47 @@ def with_failure_entries(metadata, statuses, reviewed):
 
 
 class FailedDownloads:
-    """Unresolved Wayback URLs shared by all runs writing to this mirror."""
+    """Route requests to independent per-host logs, including CDX-only hosts."""
 
     def __init__(self, root, checkpoint_dir=None):
-        self.path = root / 'meta.json'
+        self.root = root
         self.checkpoint_dir = checkpoint_dir
         self.lock_path = root / '.wayback-machine-download' / 'meta.lock'
         self.lock_path.parent.mkdir(parents=True, exist_ok=True)
-        self.version = None
-        self.reviewed = {}
-        self.update()
+        self.hosts = {}
+        with self.lock_path.open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            wayback_metadata.split(root, convert=self.convert_legacy)
+
+    def convert_legacy(self, entries):
+        if 'failed_urls' in entries or 'missing_urls' in entries:
+            reviewed = {}
+            statuses = read_failure_statuses(entries, self.root / 'meta.json', self.migrate, reviewed)
+            return with_failure_entries(entries, statuses, reviewed)
+        return entries
+
+    def for_host(self, host):
+        path = wayback_metadata.host_path(self.root, host)
+        if host not in self.hosts:
+            self.hosts.setdefault(host, HostDownloads(path, self.lock_path, self.migrate))
+        return self.hosts[host]
+
+    def update(self, url, status=None, capture=None, redirect=None):
+        self.for_host(wayback_metadata.owner(url)).update(url, status, capture, redirect)
+
+    def status(self, url, indexed_status=None):
+        return self.for_host(wayback_metadata.owner(url)).status(url, indexed_status)
+
+    def entry(self, url):
+        log = self.for_host(wayback_metadata.owner(url))
+        log.update()
+        return log.meta.get(url, {})
+
+    def retries(self):
+        for path in wayback_metadata.manifests(self.root):
+            log = self.for_host(path.parent.name)
+            log.update()
+            yield from (url for url, status in log.statuses.items() if status == 'retry')
 
     def migrate(self, urls):
         statuses = dict.fromkeys(urls, 'retry')
@@ -216,6 +252,15 @@ class FailedDownloads:
                         statuses[requested] = 'missing'
         return statuses
 
+
+class HostDownloads:
+    def __init__(self, path, lock_path, migrate):
+        self.path = path
+        self.lock_path = lock_path
+        self.migrate = migrate
+        self.version = None
+        self.reviewed = {}
+
     def update(self, url=None, status=None, capture=None, redirect=None):
         # A different date range or work directory can have its own controller.
         with self.lock_path.open('a') as lock:
@@ -228,7 +273,7 @@ class FailedDownloads:
             changed = False
             if version is None or version != self.version:
                 self.meta = json.loads(self.path.read_text()) if version is not None else {}
-                changed = version is None or 'failed_urls' in self.meta or 'missing_urls' in self.meta
+                changed = 'failed_urls' in self.meta or 'missing_urls' in self.meta
                 for entry in self.meta.values():
                     if isinstance(entry, dict):
                         changed |= migrate_http_status(entry)
@@ -513,8 +558,9 @@ class Cache:
             if DUMP is None: return
             root = DUMP/host
             if not root.is_dir(): return
-            if self.dump_responses is None:
-                manifest = DUMP / 'meta.json'
+            legacy = DUMP / 'meta.json'
+            manifest = legacy if legacy.is_file() else root / 'meta.json'
+            if self.dump_responses is None or manifest != legacy:
                 entries = json.loads(manifest.read_text()) if manifest.is_file() else {}
                 self.dump_responses = {}
                 for url, entry in entries.items():
@@ -1523,7 +1569,8 @@ class ExternalArchive:
         self.db = db
         self.records = defaultdict(list)
         self.files = {}
-        self.manifest_path = self.root / MANIFEST
+        self.manifest_path = self.root / MANIFEST  # Legacy combined index.
+        self.host_indexes = {}
         self.uses_dirty = False
         self.last_manifest_write = 0.0
         self.failure_statuses = {}
@@ -1575,14 +1622,20 @@ class ExternalArchive:
         return statuses
 
     def load_manifest(self):
-        if self.manifest_path.exists():
-            saved = json.loads(self.manifest_path.read_text())
+        saved = wayback_metadata.read_all(self.root)
+        if self.manifest_path.exists() and any(wayback_metadata.manifests(self.root)):
+            raise ValueError(f'Mixed metadata indexes. Finish migrating {self.root} with wayback_metadata.py')
+        if saved or self.manifest_path.exists():
+            if not self.manifest_path.exists():
+                # load_manifest consumes fields, so keep an independent snapshot.
+                self.host_indexes = wayback_metadata.partition(deepcopy(saved))
             state = {}
             if self.db:
                 state = {path: dict(site=site, requested_capture=anchor, bytes=size, sha256=digest)
                          for path, site, anchor, size, digest in self.db.execute('SELECT * FROM capture_state')}
-            self.uses_dirty = 'missing_urls' in saved or 'failed_urls' in saved
-            if not self.uses_dirty and any(not key.startswith(('http://', 'https://')) for key in saved):
+            legacy_failures = 'missing_urls' in saved or 'failed_urls' in saved
+            self.uses_dirty = self.manifest_path.exists() or legacy_failures
+            if not legacy_failures and any(not key.startswith(('http://', 'https://')) for key in saved):
                 saved['failed_urls'] = []  # Early path indexes stored outcomes only in SQLite.
             self.failure_statuses = read_failure_statuses(saved, self.manifest_path, self.migrate_failures, self.reviewed)
             rows = {}
@@ -1617,8 +1670,6 @@ class ExternalArchive:
                 continue
             if all(isinstance(row, dict) for row in old.values()):
                 return old
-            if self.manifest_path.exists():
-                return self.load_manifest()
             raise ValueError(f'Missing capture index for {name}')
         return {}
 
@@ -1705,7 +1756,15 @@ class ExternalArchive:
             if http:
                 stored.setdefault(url, {})['http'] = http
         stored = with_failure_entries(stored, self.failure_statuses, self.reviewed)
-        atomic_write(self.manifest_path, (json.dumps(stored, indent=2, sort_keys=True) + '\n').encode())
+        groups = wayback_metadata.partition(stored)
+        for host, group in groups.items():
+            if self.host_indexes.get(host) != group:
+                wayback_metadata.write(wayback_metadata.host_path(self.root, host), group)
+                self.host_indexes[host] = deepcopy(group)
+        for host in self.host_indexes.keys() - groups.keys():
+            wayback_metadata.host_path(self.root, host).unlink(missing_ok=True)
+            del self.host_indexes[host]
+        self.manifest_path.unlink(missing_ok=True)
         self.uses_dirty = False
         self.last_manifest_write = time.monotonic()
 
@@ -1713,7 +1772,7 @@ class ExternalArchive:
         legacy = [self.root / name for name in LEGACY_INDEXES if (self.root / name).exists()]
         if not legacy:
             return
-        if not self.manifest_path.exists():
+        if not self.manifest_path.exists() and not self.host_indexes:
             for path, row in self.manifest.items():
                 self.record_download(path, row)
             self.write_manifest()
@@ -2017,7 +2076,7 @@ class AssetStore:
         return self.selection + getattr(self.active_scope, 'value', '')
 
     def record_failure(self, url, status):
-        # Capture entries and failures share one manifest and one writer lock.
+        # Capture entries and failures share one writer lock across host indexes.
         with self.lock:
             urls = self.archive.failure_statuses
             if urls.get(url) == status:
@@ -2748,8 +2807,7 @@ class MirrorWorker:
             check_local_petabox(destination)
             if http_status and http_status.isdigit() and http_status != '200' and self.cache.failed_downloads:
                 ledger = self.cache.failed_downloads
-                ledger.update()
-                entry = ledger.meta.get(capture_url(stamp, original), {})
+                entry = ledger.entry(capture_url(stamp, original))
                 needs_response = not entry.get('path') or str(entry.get('http', {}).get('status')) != http_status
             if not needs_response:
                 if http_status and http_status.isdigit() and self.cache.failed_downloads:
@@ -3369,7 +3427,9 @@ def domain_rows(entries):
 CLI_EPILOG = """\
 Captures are saved as HOST/TIMESTAMP/PATH under the output directory.
 
-Each mirror records capture metadata in meta.json. http.status is the numeric
+Each host records capture metadata in HOST/meta.json. Paths remain relative
+to the mirror root. To split a legacy mirror offline, run wayback_metadata.py ROOT.
+http.status is the numeric
 HTTP status and is omitted for 200. http.headers contains fields replayed with X-Archive-Orig-,
 using lowercase names without the prefix and arrays for repeated fields.
 A redirect and its destination each use their own timestamped URL.
@@ -3591,7 +3651,10 @@ def main():
         rows = []  # All selected domains remain eligible for repair, regardless of existing directories.
     elif args.skip_existing:
         hosts = {p.name.lower().removeprefix('www.').removesuffix(':80').removesuffix(':443')
-                 for p in MIRROR.iterdir() if p.is_dir()} if MIRROR.is_dir() else set()
+                 for p in MIRROR.iterdir() if p.is_dir() and not p.is_symlink()
+                 and (not (p / MANIFEST).is_file() or any(
+                     STAMP.fullmatch(child.name) and child.is_dir() for child in p.iterdir()))
+                 } if MIRROR.is_dir() else set()
         for row in rows:
             domain = row['domain']
             if domain.removeprefix('www.') not in hosts or domain_stage(row).is_dir():
@@ -3621,8 +3684,9 @@ def main():
     if skipped_dates:
         print(f'Skipped {len(skipped_dates)} domains outside their capture windows.')
     retry_at_end = args.retry_failed and not args.offline
-    if not rows and not (retry_at_end and selected_rows and (
-            (MIRROR/'meta.json').exists() or external_root and (external_root/'meta.json').exists())):
+    if not rows and not (retry_at_end and selected_rows and any(
+            root.is_dir() and ((root / MANIFEST).is_file() or any(wayback_metadata.manifests(root)))
+            for root in (MIRROR, external_root) if root is not None)):
         if args.failed_only:
             print('No failed URLs in the selected domains and date ranges.')
             return
@@ -3716,7 +3780,6 @@ def final_retry_jobs(selected_rows, cache, include_indexes=False):
     retry_urls = defaultdict(list)
     indexes = defaultdict(list)
     if cache.failed_downloads:
-        cache.failed_downloads.update()
         by_domain = defaultdict(list)
         for row in selected_rows:
             by_domain[row['domain']].append(row)
@@ -3726,9 +3789,7 @@ def final_retry_jobs(selected_rows, cache, include_indexes=False):
             domain = next((d for d in by_specificity if family(host, d)), None)
             return by_domain.get(domain, ())
 
-        for url, status in cache.failed_downloads.statuses.items():
-            if status != 'retry':
-                continue
+        for url in cache.failed_downloads.retries():
             capture = asset_replay_parts(url)
             if capture:
                 stamp, original = capture
