@@ -2643,7 +2643,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | English
 |
 |
-| HTML archive almost empty. One wonders what "bao" refers to, could be Chinese, but the small snippet of visible website is in English. <Unconfirmed website with contact details> iframe embedding, see: <newel-adserver.com and neweladserver1.com>{full}
+| HTML archive almost empty. One wonders what "bao" refers to, could be Chinese, but the small snippet of visible website is in English. <Unconfirmed website with contact details> iframe embedding, see: <baocontact.com>{full}
 
 | 66.104.173.186
 | myworldlymusic.com
@@ -5349,7 +5349,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | <English (language)>
 |
 | jewelry
-|
+| The https://web.archive.org/web/20100416203320/http://ashoka-gemstones.com/[20100416203320 snapshot] alone contains a "Sign In" link to `ashoka-gemstones.c7.ixwebhosting.com/cgi-bin/main.cgi` in addition to the JAR, which is not present in the other later archives from later. There are no earlier archives from the home. This points towards a <leaked hosting link>.
 
 | 208.254.40.117
 | worldnewsandent.com
@@ -6901,7 +6901,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | Spanish
 |
 | news
-| Marked copyright 2008. https://web.archive.org/web/20050326040602/http://www.cultura-digital.net/[Previously legit].
+| Marked copyright 2008. https://web.archive.org/web/20050326040602/http://www.cultura-digital.net/[Previously legit]. CGI moved from https://web.archive.org/web/20080907112020/http://www.cultura-digital.net/[`https://xcultura-digital.merchantquest.net/cgi-bin/gadgets.cgi` in 2008] to https://web.archive.org/web/20101229034928/http://cultura-digital.net/[`https://digital.cultura-digital.net/cgi-bin/gadgets.cgi` in 2010]. `merchantquest.net` was a shared HTTPS domain used by FutureQuest, a commercial web host, so a <leaked hosting link>.
 
 | 216.105.98.140
 | uaeshoppingspree.com
@@ -7330,7 +7330,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | English
 |
 | news
-| Has subdomain secure.cityworldnewsnow.com so likely <CGI comms>. in-style, arab world mentions.
+| Has subdomain secure.cityworldnewsnow.com (according to <2013 DNS Census> I think, needs to double check) so likely <CGI comms>. http://cqcounter.com/whois/www/cityworldnewsnow.com.html in-style, arab world mentions. Alternative domain at cityandworldnews.com pointing to same IP according to <viewdns.info>, identical image at: http://cqcounter.com/whois/www/cityandworldnews.com.html
 
 | 219.90.62.241
 | newscentertoday.com
@@ -7426,6 +7426,20 @@ rather than a more natural title like "Web of cheer" as is the case for the othe
 ``
 This feels like a forgotten placeholder for an internal page identifier, e.g. "page 1C" sounds plausible. At <HTML title element>{full} we riefly inspected the `<title>` of every other hit with a wayback machine archive, and unfortunately none other seemed to have any such interesting title.
 
+<GPT-6> noticed that at https://web.archive.org/web/20100514032916/http://lesummumdelafinance.com/[lesummumdelafinance.com] the "Outils de trading" (Trading tools) bottom right section has links to `file://` URLs:
+* `file:///\\Gambit\charts\graphique-forex-en-temps-réel`: Graphique Forex en temps réel
+* `file:///\\Gambit\forex-tools\convertisseur-de-devises`: Convertisseur de devises
+* `file:///\\Gambit\forex-tools\calculatrice-fibonacci`: Calculatrice Fibonacci
+* `file:///\\Gambit\forex-tools\calculateur-de-points-pivots-forex`: Calculateur de points pivots Forex
+but it is unclear if this is an operational leak of if they just copy pasted it from somewhere else... Interesting though.
+
+= Leaked hosting link
+{parent=Possible HTML information leaks}
+
+A certain number of the websites seem to leak hosting provider internals under login links. Some of those were fixed by the CIA at one some point. There seem to be two distinct categories:
+* website management links to be used by webmasters
+* <CGI> login links to be used by assets
+
 The https://web.archive.org/web/20100724024623/http://www.europeantravelcafe.com/[2010 archive of europeantravelcafe.com] has a "plan your trip" link links to a different domain: https://secure-cert.net/~etc/transport.html[]. This appears to have been a link to the system used by CIA operators to manage the website. Furthermore, the link then was later https://web.archive.org/web/20110201192245/http://europeantravelcafe.com/[removed from the 2011 version], so it was almost certainly a leak! "secure-cert.net" is obscure, the only other surviving online mention of it is https://www.leewillis.co.uk/wordpress-plugins/#comment-6513[] to
 http://secure-cert.net/~sayitint/products-page/bags-totes/duffel-bag/ We've grepped all the HTML downloaded as <HTML analysis> but no other links to it were found.
 
@@ -7435,12 +7449,9 @@ http://secure-cert.net/~sayitint/products-page/bags-totes/duffel-bag/ We've grep
 
 A similar thing happened to alljohnny.com Starting https://web.archive.org/web/20041215182457/http://alljohnny.com/index.html[December 2004] the "Submit your favorite carlson quote" was mind blowingly switched to point to https://web.archive.org/web/20050328224840/https://washington.serversecured.net/~alljohnn/cgi-bin/memlog.cgi[\https://washington.serversecured.net/~alljohnn/cgi-bin/memlog.cgi] thus likely leaking the control site URL. Beauty. It previously pointed to the more sensible: https://web.archive.org/web/20040901162621/https://secure.alljohnny.com/cgi-bin/memlog.cgi[]
 
-<GPT-6> noticed that at https://web.archive.org/web/20100514032916/http://lesummumdelafinance.com/[lesummumdelafinance.com] the "Outils de trading" (Trading tools) bottom right section has links to `file://` URLs:
-* `file:///\\Gambit\charts\graphique-forex-en-temps-réel`: Graphique Forex en temps réel
-* `file:///\\Gambit\forex-tools\convertisseur-de-devises`: Convertisseur de devises
-* `file:///\\Gambit\forex-tools\calculatrice-fibonacci`: Calculatrice Fibonacci
-* `file:///\\Gambit\forex-tools\calculateur-de-points-pivots-forex`: Calculateur de points pivots Forex
-but it is unclear if this is an operational leak of if they just copy pasted it from somewhere else... Interesting though.
+The https://web.archive.org/web/20100416203320/http://ashoka-gemstones.com/[2010 archive of ashoka-gemstones.com] alone contains a "Sign In" link to `ashoka-gemstones.c7.ixwebhosting.com/cgi-bin/main.cgi` in addition to the <JAR>, which is not present in the other later archives from later. There are no earlier archives from the home. This points towards a leaked hosting management link. IX Web Hosting was a hosting provider, Codex guesses c7 as meaning "cluster 7" though it could not confirm that from actual official documentation.
+
+`cultura-digital.net` https://web.archive.org/web/20050326040602/http://www.cultura-digital.net/[Previously legit]. CGI moved from https://web.archive.org/web/20080907112020/http://www.cultura-digital.net/[`https://xcultura-digital.merchantquest.net/cgi-bin/gadgets.cgi` in 2008] to https://web.archive.org/web/20101229034928/http://cultura-digital.net/[`https://digital.cultura-digital.net/cgi-bin/gadgets.cgi` in 2010]. `merchantquest.net` was a shared HTTPS domain used by FutureQuest, a commercial web host.
 
 = Website with contact details
 {parent=Possible HTML information leaks}
@@ -7756,7 +7767,7 @@ published on the journal National Security Studies Quarterly website of Georgeto
 This work is cited on the CIA website https://www.cia.gov/resources/csi/static/Consequences-Permissive-Neglect.pdf[Studies in Intelligence Vol. 47 No. 1 (2003)]
 
 = Unconfirmed website with contact details
-{parent=Possible HTML information leaks}
+{parent=Website with contact details}
 
 This section is about websites which we suspect to be part of <websites with contact details> but don't have enugh evidence to be certain of the claim.
 
@@ -7926,6 +7937,25 @@ www.myhealthlibrary.net/20111015023519/images/top.jpg | uuid:B48CC374F6E2DC1193D
 However that same UUID also appears on a few unrealted Google hits e.g.:
 * https://commons.wikimedia.org/wiki/File:Fortune_Brands_Home_%26_Security_Logo.png
 so it cannot reliably establish a connection between their operators. TODO how did that come about. LLMs say that this UUID comes from PhotoShop and depends on the exact version, but they are not fully clear on the details of how they come about.
+
+= Websites with multiple domain names
+{parent=Result}
+
+A few of the websites appear to have multiple domain names pointing to the same IP and content:
+
+Multiple domains pointing to the same IP:
+* 63.131.229.16
+  * nutricion-saludable.net
+  * nutricion-saludable.info
+* 72.34.53.174:
+  * myonlinegamesource.com
+  * moyistochnikonlaynovykhigr.com
+* 216.105.98.156
+  * https://web.archive.org/web/20110106035241/http://familyhealthonline.net[familyhealthonline.net]
+  * https://web.archive.org/web/20110207234244/http://bretzfield.com/[bretzfield.com]
+* 219.90.62.240
+  * cityworldnewsnow.com
+  * cityandworldnews.com
 
 = Methodology
 {parent=CIA 2010 covert communication websites}
@@ -9864,7 +9894,7 @@ Other hits:
 * 219.90.62.235: ordenpolicial.com. Hit.
 * 219.90.62.237: elcorreodenoticias.com. Hit.
 * 219.90.62.238: freshtechonline.com. Hit.
-* 219.90.62.240: cityworldnewsnow.com. Hit. No archives but has subdomain: secure.cityworldnewsnow.com so likely <CGI comms>. http://cqcounter.com/whois/www/cityworldnewsnow.com.html in-style, arab world mentions.
+* 219.90.62.240: cityworldnewsnow.com. Hit.
 * 219.90.62.241: newscentertoday.com. Hit.
 * 219.90.62.242: ride-captain.com. Hit.
 * 219.90.62.243: fitness-dawg.com. Hit.

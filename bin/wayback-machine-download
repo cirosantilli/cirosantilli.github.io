@@ -30,6 +30,7 @@ import select
 import signal
 import shutil
 import socket
+import stat
 import sqlite3
 import subprocess
 import sys
@@ -318,13 +319,12 @@ def unwrap(url):
 
 
 def normalize(url, base):
-    url = unwrap(url.strip())
-    parsed = urlsplit(urljoin(base, url))
-    if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
-        return None
-    if parsed.hostname.lower() == 'web.archive.org':
-        return None
     try:
+        parsed = urlsplit(urljoin(base, unwrap(url.strip())))
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
+            return None
+        if parsed.hostname.lower() == 'web.archive.org':
+            return None
         host = parsed.hostname.encode('idna').decode().lower()
         port = parsed.port
     except (ValueError, UnicodeError):
@@ -552,12 +552,20 @@ class Cache:
         return None
 
 
+class UnrepresentablePath(ValueError):
+    """The URL path cannot be used as literal mirror directories."""
+
+
+class CaptureConflict(ValueError):
+    """The URL-specific destination already contains a different response."""
+
+
 def mirror_path(record, mirror=None):
     mirror = MIRROR if mirror is None else mirror
     u = urlsplit(record['url'])
     parts = [p for p in u.path.split('/') if p]
     if any(unquote(p) in ('.', '..') or '\x00' in unquote(p) for p in parts):
-        raise ValueError('Unsafe archive path')
+        raise UnrepresentablePath('Unsafe archive path')
     if not parts or u.path.endswith('/'): parts.append('index.html')
     parts = [p if len(p.encode()) <= 200 else 'long-path-'+key(p) for p in parts]
     if u.query:
@@ -567,6 +575,66 @@ def mirror_path(record, mirror=None):
     destination = destination.joinpath(*parts)
     if not destination.resolve().is_relative_to(mirror.resolve()): raise ValueError('Mirror path escapes root')
     return destination
+
+
+def crawl_fallback(record):
+    digest = key(record['capture'] + '\n' + record['url'])
+    return MIRROR / '.by-url' / digest[:2] / digest
+
+
+def crawl_destination(record, working_path=Path):
+    """Use the original layout when the filesystem can represent the URL."""
+    fallback = crawl_fallback(record)
+    try:
+        path = mirror_path(record)
+        parts = path.relative_to(MIRROR).parts
+        if (parts[0] == '.by-url'
+                or any(p.startswith('long-path-') or '?query-' in p for p in parts[2:])
+                or stat.S_ISDIR(working_path(path).stat().st_mode)):
+            return fallback
+    except UnrepresentablePath:
+        return fallback
+    except FileNotFoundError:
+        if working_path(fallback).is_file():
+            return fallback
+    except OSError as error:
+        if error.errno in (errno.ENAMETOOLONG, errno.ENOTDIR):
+            return fallback
+        raise
+    return path
+
+
+def save_crawl_payload(record, data, working_path=Path):
+    """Publish once even when independent crawlers share the same mirror."""
+    with LOCK:
+        final = crawl_destination(record, working_path)
+        while True:
+            path = working_path(final)
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if not path.exists():
+                    with tempfile.NamedTemporaryFile(dir=path.parent, suffix='.new') as temp:
+                        temp.write(data)
+                        temp.flush()
+                        try:
+                            os.link(temp.name, path)
+                        except FileExistsError:
+                            pass
+                        else:
+                            return final
+                if path.read_bytes() == data:
+                    return final
+                # Distinct archive URLs (e.g. / and /index.html) can share a mirror name.
+                fallback = crawl_fallback(record)
+                if final == fallback:
+                    raise CaptureConflict('Existing capture has different bytes: ' + str(path))
+                final = fallback
+            except (FileExistsError, NotADirectoryError, IsADirectoryError):
+                # Another process may have just claimed this name as a file or directory.
+                retry = crawl_destination(record, working_path)
+                if retry == final:
+                    raise
+                final = retry
 
 
 def seed_for(row):
@@ -1349,7 +1417,7 @@ class Markup(HTMLParser):
         if tag in ('style', 'script'):
             self.raw_tag = tag
         if tag in ('object', 'applet'):
-            self.codebase = urljoin(self.base, a['codebase'].rstrip('/') + '/') if a.get('codebase') else self.base
+            self.codebase = (normalize_asset_url(a['codebase'].rstrip('/') + '/', self.base) or self.base) if a.get('codebase') else self.base
             for url in a.get('archive', '').split(','):
                 self.visit(url, self.codebase, 'asset')
             if tag == 'object' or not a.get('archive'):
@@ -2491,7 +2559,7 @@ class MirrorWorker:
             base=normalize(refs.base,url) if refs.base else url
             base=base or url
             for value,role,codebase in sorted(refs.refs,key=lambda r:r[1]=='page'):
-                effective=urljoin(base,codebase.rstrip('/')+'/') if codebase else base
+                effective=(normalize(codebase.rstrip('/')+'/',base) or base) if codebase else base
                 self.add(state,value,role,url,item['depth']+(1 if role in ('page','frame') else 0),effective)
         elif 'css' in mime or path.endswith('.css'):
             for value in css_refs(text): self.add(state,value,'asset',url,item['depth'])
@@ -2611,19 +2679,7 @@ class MirrorWorker:
                     data=Path(record['path']).read_bytes()
                     if len(data)>self.args.max_file_bytes or state['bytes']+len(data)>self.args.max_bytes:
                         item.update(status='limited',reason='file/site byte limit',record=record);continue
-                    final_path=mirror_path(record)
-                    destination=self.working_path(final_path)
-                    destination.parent.mkdir(parents=True,exist_ok=True)
-                    if destination.exists():
-                        if key_bytes(destination.read_bytes())!=key_bytes(data):
-                            raise ValueError('Existing mirror path has different bytes; retained source separately: '+str(record['path']))
-                    else:
-                        with LOCK:
-                            # Atomic publication; never rewrite an archived capture.
-                            if not destination.exists():
-                                temp=destination.with_name(destination.name+'.'+str(threading.get_ident())+'.new')
-                                temp.write_bytes(data);temp.replace(destination)
-                            elif key_bytes(destination.read_bytes())!=key_bytes(data):raise ValueError('Mirror path conflict')
+                    final_path = save_crawl_payload(record, data, self.working_path)
                     record.setdefault('source_path',record['path'])
                     self.save_response_metadata(record, final_path)
                     record.update(path=str(final_path.resolve()),sha256=key_bytes(data),bytes=len(data))
