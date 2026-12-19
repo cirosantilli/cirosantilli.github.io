@@ -1546,9 +1546,11 @@ def same_host(a, b):
     return a.removeprefix('www.') == b.removeprefix('www.')
 
 
-def same_resource(a, b):
+def same_resource(a, b, *, allow_trailing_slash=False):
     a, b = urlsplit(a), urlsplit(b)
-    return (same_host(a.netloc, b.netloc) and a.path == b.path and a.query == b.query)
+    if not same_host(a.netloc, b.netloc) or a.query != b.query:
+        return False
+    return a.path == b.path or (allow_trailing_slash and (a.path + '/' == b.path or b.path + '/' == a.path))
 
 
 def capture_url(stamp, url):
@@ -2683,12 +2685,15 @@ class MirrorWorker:
                     else: raise ValueError('Redirect leaves Wayback: '+url)
                 if item.get('exact'):
                     target = replay_parts(url)
-                    if 'exact_url' in state and (not target or not selected_url(state, target[1])):
-                        raise DeferredFetch(f'Wayback redirected outside the selected URL: {url}')
-                    if (target and target[0] != capture and same_resource(item['url'], target[1])
-                            and headers.get('X-Archive-Redirect-Reason') == 'found capture at ' + target[0]):
+                    # A nearest-date replay can add a slash to a directory URL.
+                    # Keep the two paths distinct for actual origin redirects and caching.
+                    if (target and target[0] != capture
+                            and headers.get('X-Archive-Redirect-Reason') == 'found capture at ' + target[0]
+                            and same_resource(item['url'], target[1], allow_trailing_slash=True)):
                         raise CaptureMissing(f"Exact capture {capture} unavailable: Wayback selected {target[0]} for {target[1]}",
                                              redirect=url)
+                    if 'exact_url' in state and (not target or not selected_url(state, target[1])):
+                        raise DeferredFetch(f'Wayback redirected outside the selected URL: {url}')
                 continue
             if status in (404,410): raise CaptureMissing('Not archived: HTTP '+str(status))
             raise DeferredFetch(f'Archive access failed: HTTP {status}', retry_in_pass=False)
@@ -3632,12 +3637,14 @@ meta.json status glossary
     failed-http-400             Replay returned HTTP 400 Bad Request.
     failed-http-403             Replay returned HTTP 403 Forbidden.
     failed-http-500             Replay returned HTTP 500 Internal Server Error.
-    failed-invalid-gzip         Replay advertised gzip but sent invalid gzip data.
+    failed-invalid-gzip         Invalid gzip pending review or another attempt.
 
   Unavailable captures skipped on later runs
     missing                     No usable capture was found.
     missing-other-timestamp     Wayback selected a different capture date.
                                 The redirect field holds the Wayback target URL.
+    missing-invalid-gzip        Reviewed invalid gzip with no usable capture.
+    missing-short-read          Reviewed incomplete response with no usable capture.
     missing-http-404            Replay returned HTTP 404 Not Found.
     missing-http-410            Replay returned HTTP 410 Gone.
     missing-html-for-image      An image request returned an HTML page.
