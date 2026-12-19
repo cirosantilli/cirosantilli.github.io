@@ -504,6 +504,24 @@ def family(host, domain):
     return host == domain or host.endswith('.' + domain)
 
 
+def exact_url_key(url):
+    # CDX sometimes returns /%7Euser/ for a request for /~user/. Keep the
+    # original spelling for replay, and never decode separators such as %2F.
+    return re.sub('%7[eE]', '~', url)
+
+
+def selected_url(row, original):
+    if 'exact_url' in row:
+        return exact_url_key(original) == row['exact_url']
+    return family(urlsplit(original).hostname, row['domain'])
+
+
+def index_target(row):
+    if 'exact_url' in row:
+        return {'url': row['exact_url'], 'matchType': 'exact'}
+    return {'url': row['domain'], 'matchType': 'domain'}
+
+
 def replay_parts(url, headers=None):
     parsed = urlsplit(url)
     match = re.match(r'/web/(\d{14})[a-z_]*/(https?://.*)', parsed.path + ('?' + parsed.query if parsed.query else ''))
@@ -2250,6 +2268,8 @@ class AssetStore:
                             if '?' in path:
                                 path = path.removesuffix('/index.html')
                             original = f'{scheme}://{host.name}/{path}'
+                        if 'exact_url' in row and not selected_url(row, original):
+                            continue
                         mime = mimetypes.guess_type(body.name.partition('?')[0])[0] or ''
                         self.discover(site, original, stamp, body, mime)
                         count += 1
@@ -2663,6 +2683,8 @@ class MirrorWorker:
                     else: raise ValueError('Redirect leaves Wayback: '+url)
                 if item.get('exact'):
                     target = replay_parts(url)
+                    if 'exact_url' in state and (not target or not selected_url(state, target[1])):
+                        raise DeferredFetch(f'Wayback redirected outside the selected URL: {url}')
                     if (target and target[0] != capture and same_resource(item['url'], target[1])
                             and headers.get('X-Archive-Redirect-Reason') == 'found capture at ' + target[0]):
                         raise CaptureMissing(f"Exact capture {capture} unavailable: Wayback selected {target[0]} for {target[1]}",
@@ -3017,7 +3039,7 @@ class MirrorWorker:
                 stamp, raw = capture[:2]
                 code = capture[fields.index('statuscode')] if 'statuscode' in fields else None
                 original = normalize(raw, raw)
-                if (original and family(urlsplit(original).hostname, row['domain'])
+                if (original and selected_url(row, original)
                         and in_date_range(stamp, row['start'], row['end'])):
                     repair(capture_url(stamp, original), stamp, original, listed=True, http_status=code)
             completed[url] = 'empty' if not captures and not cursor and 'resumeKey' not in params else None
@@ -3025,8 +3047,8 @@ class MirrorWorker:
                 if not STOP.is_set():
                     for previous, outcome in completed.items():
                         self.record_download(previous, outcome)
-                    if (self.args.mode == 'cdx' and params.get('url') == row['domain']
-                            and params.get('matchType') == 'domain' and 'collapse' not in params and 'filter' not in params
+                    if (self.args.mode == 'cdx' and index_target(row).items() <= params.items()
+                            and 'collapse' not in params and 'filter' not in params
                             and params.get('from') == row['start'] and params.get('to') == row['end']):
                         state['index_complete'] = True
                         state.pop('reason', None)
@@ -3041,6 +3063,8 @@ class MirrorWorker:
         same_scope = bool(saved) and saved.get('date_scope') == row.get('date_scope')
         state = saved if same_scope else dict(date_scope=row.get('date_scope'))
         state.setdefault('domain', domain)
+        if 'exact_url' in row:
+            state['exact_url'] = row['exact_url']
         state['window_id'] = checkpoint_name(row)
         state.setdefault('items', {})
         state.setdefault('files', 0)
@@ -3236,7 +3260,7 @@ class CDXWorker(MirrorWorker):
     """Enumerate captures across all indexed HTTP statuses, including unlinked files."""
 
     def index_page(self, state, cursor, offline):
-        params = {'url': state['domain'], 'matchType': 'domain', 'output': 'json',
+        params = {**index_target(state), 'output': 'json',
                   'fl': 'timestamp,original,statuscode',
                   **cdx_dates(self.args.start, self.args.end), 'limit': 1000,
                   'showResumeKey': 'true'}
@@ -3278,6 +3302,8 @@ class CDXWorker(MirrorWorker):
             generation = time.time_ns()  # Include newly indexed captures on a later run.
         state = dict(domain=domain, window_id=checkpoint_name(row), date_scope=row.get('date_scope'), generation=generation, status='pending', items={},
                      requests=0, files=0, bytes=0, downloaded_bytes=0)
+        if 'exact_url' in row:
+            state['exact_url'] = row['exact_url']
         save(path, state)
         cursor = ''
         visited = set()
@@ -3294,7 +3320,7 @@ class CDXWorker(MirrorWorker):
                     if STOP.is_set():
                         break
                     url = normalize(raw, raw)
-                    if not url or not family(urlsplit(url).hostname, domain) or not in_date_range(stamp, self.args.start, self.args.end):
+                    if not url or not selected_url(row, url) or not in_date_range(stamp, self.args.start, self.args.end):
                         continue
                     if state['files'] >= self.args.max_files:
                         raise ValueError('mirror file limit')
@@ -3343,7 +3369,7 @@ def local_capture_urls(row):
                     if not in_date_range(stamp, row['start'], row['end']):
                         continue
                     original = normalize(raw, raw)
-                    if original and family(urlsplit(original).hostname, site):
+                    if original and selected_url(row, original):
                         try:
                             rel = mirror_path(dict(url=original, capture=stamp)).relative_to(MIRROR)
                         except ValueError:
@@ -3478,6 +3504,10 @@ def date_window_rows(row, ranges, default_start, default_end, cli_start, cli_end
         # The latest window can reuse the existing single-window checkpoint.
         if index < len(merged) - 1:
             job['window_id'] = key(row['domain'] + '/' + span)
+        if 'exact_url' in row:
+            # Two accounts on one server must never share indexes, staging or asset queues.
+            job['window_id'] = key(row['exact_url'] + '/' + span)
+            job['date_scope'] = job.get('date_scope', '') + '/url-' + job['window_id']
         jobs.append(job)
     return jobs
 
@@ -3551,6 +3581,35 @@ def domain_rows(entries):
     return rows
 
 
+def exact_url_rows(urls):
+    """Keep separate CDX jobs for distinct pages, even on the same hostname."""
+    pages = {}
+    for number, value in enumerate(urls, 1):
+        if not value.startswith(('http://', 'https://')) or '#' in value or '*' in value:
+            raise ValueError('--add-url expects an absolute HTTP(S) URL without a fragment or wildcard')
+        url = normalize(value, value)
+        if not url or urlsplit(value).hostname == 'web.archive.org':
+            raise ValueError(f'Invalid original URL: {value}')
+        url = exact_url_key(url)
+        host = urlsplit(url).hostname
+        row = domain_rows([(number, host)])[0]
+        pages[url] = dict(row, url=url, exact_url=url)
+    return list(pages.values())
+
+
+def has_saved_page(row):
+    """A sibling account's directory is insufficient to skip this URL."""
+    manifest = host_manifest_path(MIRROR, urlsplit(row['exact_url']).netloc)
+    if not manifest.is_file():
+        return False
+    for url, entry in json.loads(manifest.read_text()).items():
+        capture = asset_replay_parts(url)
+        if (capture and selected_url(row, capture[1]) and in_date_range(capture[0], row['start'], row['end'])
+                and entry.get('path') and (MIRROR / entry['path']).is_file()):
+            return True
+    return False
+
+
 CLI_EPILOG = """\
 Captures are saved as HOST/TIMESTAMP/PATH under the output directory.
 
@@ -3613,6 +3672,9 @@ def main():
                         help='Domains, homepage URLs, or domain list files (text, TSV, or JSON)')
     parser.add_argument('--add-domain', action='append', default=[], metavar='DOMAIN',
                         help='Queue an additional domain before the input list (repeatable, subject to --sort)')
+    parser.add_argument('--add-url', action='append', default=[], metavar='URL',
+                        help='Download only this exact original URL, including scheme and query (repeatable, CDX only). '
+                             'Replaces whole-host selection for the same hostname in the input list.')
     parser.add_argument('--sort', action='store_true',
                         help='Queue domains alphabetically (default: input order)')
     parser.add_argument('--mode', choices=['cdx','crawl'], default='cdx',
@@ -3692,8 +3754,8 @@ def main():
     if not 1 <= args.interval <= 60 or any(getattr(args,k) <= 0 for k in ('max_files','max_pages','max_requests','max_bytes','max_file_bytes')) or not 0 <= args.index_limit <= 1000 or not 0 <= args.depth <= 3 or not 1 <= args.passes <= 3:
         parser.error('Invalid limits')
     try:
-        if not (args.domains or args.add_domain or args.setup_tor_control):
-            raise ValueError('Provide at least one domain, domain list file or --add-domain')
+        if not (args.domains or args.add_domain or args.add_url or args.setup_tor_control):
+            raise ValueError('Provide at least one domain, domain list file, --add-domain or --add-url')
         defaults, rules = (None, None), {}
         if args.config or args.skip_file:
             defaults, rules = read_date_config(args.config or args.skip_file, legacy=bool(args.skip_file))
@@ -3724,6 +3786,10 @@ def main():
         # Keep the input file's seed URL and capture when promoting a listed domain.
         rows = [unique.pop(row['domain'], row) for row in added]
         rows.extend(unique.values())
+        if args.add_url:
+            pages = exact_url_rows(args.add_url)
+            hosts = {page['domain'] for page in pages}
+            rows = pages + [row for row in rows if row['domain'] not in hosts]
         if args.sort:
             rows.sort(key=lambda row: row['domain'])
     except (OSError, ValueError) as error: parser.error(str(error))
@@ -3732,6 +3798,8 @@ def main():
         unknown = selected - {r['domain'] for r in rows}
         if unknown: parser.error('Not in input: ' + ', '.join(sorted(unknown)))
         rows = [r for r in rows if r['domain'] in selected]
+    if args.mode != 'cdx' and any('exact_url' in row for row in rows):
+        parser.error('--add-url requires CDX mode')
     args.ports = args.ports or []
     MIRROR = (args.output or Path.cwd()).resolve()
     BASE = (args.work_dir or MIRROR/'.wayback-machine-download').resolve()
@@ -3767,7 +3835,7 @@ def main():
         jobs = date_window_rows(row, ranges, args.start, args.end, cli_start, cli_end)
         if len(ranges) > 1:
             windows[row['domain']] = [cdx_dates(job['start'], job['end']) for job in jobs]
-        elif jobs and jobs[0].get('date_scope'):
+        elif jobs and (jobs[0]['start'], jobs[0]['end']) != (args.start, args.end):
             windows[row['domain']] = cdx_dates(jobs[0]['start'], jobs[0]['end'])
         if not jobs:
             skipped_dates.append(row['domain'])
@@ -3785,7 +3853,8 @@ def main():
                  } if MIRROR.is_dir() else set()
         for row in rows:
             domain = row['domain']
-            if domain.removeprefix('www.') not in hosts or domain_stage(row).is_dir():
+            exists = has_saved_page(row) if 'exact_url' in row else domain.removeprefix('www.') in hosts
+            if not exists or domain_stage(row).is_dir():
                 continue
             if args.download_external_assets:
                 row['skip_external'] = True
@@ -3797,6 +3866,8 @@ def main():
     skipped_count = len({r['domain'] for r in selected_rows} - set(domain_names)) if skipped else 0
     plan = dict(options=settings, domains=len(domain_names), skipped_existing=skipped_count,
                 first_domains=domain_names[:10], output=str(MIRROR), state=str(STATE))
+    if args.add_url:
+        plan['exact_urls'] = list(dict.fromkeys(r['exact_url'] for r in rows if 'exact_url' in r))
     if args.failed_only:
         plan.update(eligible_domains=len({r['domain'] for r in selected_rows}))
         del plan['domains'], plan['first_domains']
@@ -3925,13 +3996,15 @@ def final_retry_jobs(selected_rows, cache, include_indexes=False):
                 stamp, original = capture
                 host = urlsplit(original).hostname or ''
                 for row in matching_windows(host):
-                    if in_date_range(stamp, row['start'], row['end']):
+                    if selected_url(row, original) and in_date_range(stamp, row['start'], row['end']):
                         retry_urls[checkpoint_name(row)].append((url, stamp, original))
             elif include_indexes and url.startswith('https://web.archive.org/cdx/search/cdx?'):
                 params = dict(parse_qsl(urlsplit(url).query))
                 target = params.get('url', '')
                 host = urlsplit(target if '://' in target else '//' + target).hostname or ''
                 for row in matching_windows(host):
+                    if 'exact_url' in row and not index_target(row).items() <= params.items():
+                        continue
                     if ((not row['start'] or params.get('from', '') >= row['start'])
                             and (not row['end'] or params.get('to', '9') <= row['end'])):
                         indexes[checkpoint_name(row)].append(url)
