@@ -7943,28 +7943,62 @@ This section is about possible "real-world" information leaks found in the HTML 
 
 We haven't found anything too mind-blowying so far, but the ones we have are curious.
 
-The HTML `<title>` of https://web.archive.org/web/20110207150839/http://webofcheer.com/[webofcheer.com] is cryptically set as:
-``
-pg1c
-``
-rather than a more natural title like "Web of cheer" as is the case for the other website. That identifier also appears as a comment at the start of the HTML file:
-``
-<!-- ImageReady Slices (pg1c.psd) -->
-``
-This feels like a forgotten placeholder for an internal page identifier, e.g. "page 1C" sounds plausible. At <HTML title element>{full} we riefly inspected the `<title>` of every other hit with a wayback machine archive, and unfortunately none other seemed to have any such interesting title.
-
-https://web.archive.org/web/20110202053432/http://intlnewsmart.com/[intlnewsmart.com] has title:
-``
-page1a
-``
-similarly re-inforcing the above theory.
-
 <GPT-6> noticed that at https://web.archive.org/web/20100514032916/http://lesummumdelafinance.com/[lesummumdelafinance.com] the "Outils de trading" (Trading tools) bottom right section has links to `file://` URLs:
 * `file:///\\Gambit\charts\graphique-forex-en-temps-réel`: Graphique Forex en temps réel
 * `file:///\\Gambit\forex-tools\convertisseur-de-devises`: Convertisseur de devises
 * `file:///\\Gambit\forex-tools\calculatrice-fibonacci`: Calculatrice Fibonacci
 * `file:///\\Gambit\forex-tools\calculateur-de-points-pivots-forex`: Calculateur de points pivots Forex
 but it is unclear if this is an operational leak of if they just copy pasted it from somewhere else... Interesting though.
+
+= Adobe ImageReady project name leaks
+{parent=Possible HTML information leaks}
+
+A certain number of the websites leak their Adobe ImageReady project name, and the fact that they were designed with ImageReady. Most of them leak it in a standard HTML comment, but some also forgot to replace it from the <HTML title element>:
+* https://web.archive.org/web/20110207150839id_/http://webofcheer.com/[webofcheer.com] has `<TITLE>pg1c</TITLE>` and `<!-- ImageReady Slices (pg1c.psd) -->`.
+* https://web.archive.org/web/20110202053432id_/http://intlnewsmart.com/[intlnewsmart.com] has `<title>page1a</title>` and `<!-- ImageReady Slices (page1a.psd) -->`.
+* https://web.archive.org/web/20110202221408id_/http://the-news-scene.com/[the-news-scene.com] has `<title>page1</title>` and `<!-- ImageReady Slices (page1.psd) -->`.
+
+Of the 665 hits we checked in the <CIA 2010 websites dump>, 58 had an `ImageReady Slices` or `ImageReady Preload Script` comment naming a Photoshop document. We found 29 different filenames:
+* `index.psd` (29 sites) https://web.archive.org/web/20110207144440id_/http://all-sport-headlines.com/[all-sport-headlines.com], https://web.archive.org/web/20110709152844id_/http://www.atthemovies.biz/[atthemovies.biz], https://web.archive.org/web/20110630221124id_/http://e-global-opportunities.org/[e-global-opportunities.org], https://web.archive.org/web/20091029093110id_/http://www.everythingcricket.org/[everythingcricket.org], https://web.archive.org/web/20110207104044id_/http://fitness-dawg.com/[fitness-dawg.com], https://web.archive.org/web/20100627072908id_/http://fitness-sources.com/index.html[fitness-sources.com], https://web.archive.org/web/20031221163711id_/http://globaltourist.net/[globaltourist.net], https://web.archive.org/web/20080801075335id_/http://globalventurestat.com/[globalventurestat.com], https://web.archive.org/web/20110207141715id_/http://just-the-news.com/[just-the-news.com], https://web.archive.org/web/20110202201254id_/http://live-healthy-now.com/[live-healthy-now.com], https://web.archive.org/web/20110128160212id_/http://medicalupdatesandinfo.com/[medicalupdatesandinfo.com], https://web.archive.org/web/20100517071454id_/http://mide-news.com/[mide-news.com], https://web.archive.org/web/20110207155914id_/http://navaldefense.com/[navaldefense.com], https://web.archive.org/web/20110128170204id_/http://noticiasdelmundolatino.com/[noticiasdelmundolatino.com], https://web.archive.org/web/20110202115620id_/http://outlooknewscast.com/[outlooknewscast.com], https://web.archive.org/web/20110203101410id_/http://pakcricketgrd.com/[pakcricketgrd.com], https://web.archive.org/web/20110203201604id_/http://pangawana.com/[pangawana.com], https://web.archive.org/web/20090627131839id_/http://pc-games-4u.com/cheats.html[pc-games-4u.com], https://web.archive.org/web/20110922223650id_/http://www.personalselfdefense.org/[personalselfdefense.org], https://web.archive.org/web/20110207210638id_/http://planetagrande.com/[planetagrande.com], https://web.archive.org/web/20081015232223id_/http://www.profile-news.com/index.html[profile-news.com], https://web.archive.org/web/20090301234704id_/http://reliefline.info/[reliefline.info], https://web.archive.org/web/20110210133439id_/http://sportsnewsfinder.com/[sportsnewsfinder.com], https://web.archive.org/web/20101230040257id_/http://the-meridian.net/[the-meridian.net], https://web.archive.org/web/20110202221253id_/http://thenewseditor.com/[thenewseditor.com], https://web.archive.org/web/20080314234452id_/http://travelxtreme.net/[travelxtreme.net], https://web.archive.org/web/20110129065840id_/http://tutkulu-turu.com/[tutkulu-turu.com], https://web.archive.org/web/20110207153241id_/http://webscooper.com/[webscooper.com], https://web.archive.org/web/20110207164105id_/http://webworldsports.com/[webworldsports.com]
+* `index2.psd` (6 sites) https://web.archive.org/web/20110207134126id_/http://alljohnny.com/[alljohnny.com], https://web.archive.org/web/20110203073359id_/http://first-tee-golf.com/[first-tee-golf.com], https://web.archive.org/web/20101229090625id_/http://globalinvestmentnews.net/[globalinvestmentnews.net], https://web.archive.org/web/20110201155443id_/http://information-junky.com/[information-junky.com], https://web.archive.org/web/20110129021514id_/http://turkishnewslinks.com/[turkishnewslinks.com], https://web.archive.org/web/20101230071028id_/http://welcometonyc.net/[welcometonyc.net]
+* `page1.psd` (3 sites) https://web.archive.org/web/20100514072333id_/http://lightandshadowonline.com/[lightandshadowonline.com], https://web.archive.org/web/20101229210704id_/http://pi-resources.net/[pi-resources.net], https://web.archive.org/web/20110202221408id_/http://the-news-scene.com/[the-news-scene.com]
+* `page2.psd` (3 sites) https://web.archive.org/web/20101228230643id_/http://abbozzo.net/[abbozzo.net], https://web.archive.org/web/20110202183514id_/http://feasting-today.com/[feasting-today.com], https://web.archive.org/web/20100408194930id_/http://www.first-solo-aviation.com/[first-solo-aviation.com]
+* `idea.psd` (2 sites) https://web.archive.org/web/20110207220642id_/http://conquermstoday.com/[conquermstoday.com], https://web.archive.org/web/20080614015449id_/http://www.yourglobalecon.com/[yourglobalecon.com]
+* `page1a.psd` (2 sites) https://web.archive.org/web/20110202053432id_/http://intlnewsmart.com/[intlnewsmart.com], https://web.archive.org/web/20110201205421id_/http://tech-love-home.com/[tech-love-home.com]
+* `page1b.psd` (2 sites) https://web.archive.org/web/20110202110916id_/http://cellar-notes.com/[cellar-notes.com], https://web.archive.org/web/20110208031757id_/http://newdaynewsonline.com/[newdaynewsonline.com]
+* `160x600.psd` (1 site) https://web.archive.org/web/20070912120401id_/http://www.newel-adserver.com/ad.html[newel-adserver.com]
+* `about.psd` (1 site) https://web.archive.org/web/20061126213521id_/http://www.globaltourist.net/about.html[globaltourist.net]
+* `biblestudying.psd` (1 site) https://web.archive.org/web/20110208022209id_/http://willtoworship.com/[willtoworship.com]
+* `corporate.psd` (1 site) https://web.archive.org/web/20080614015453id_/http://www.yourglobalecon.com/corporate.html[yourglobalecon.com]
+* `enewsweather.psd` (1 site) https://web.archive.org/web/20100206221718id_/http://euronewsonline.net/[euronewsonline.net]
+* `England.psd` (1 site) https://web.archive.org/web/20100318060705id_/http://easytraveleurope.com/[easytraveleurope.com]
+* `europe.psd` (1 site) https://web.archive.org/web/20060528131151id_/http://www.globaltourist.net/europe.html[globaltourist.net]
+* `excitingtravelimage.psd` (1 site) https://web.archive.org/web/20110218234646id_/http://exciting-travel.net/[exciting-travel.net]
+* `index_66.psd` (1 site) https://web.archive.org/web/20090923220323id_/http://www.planetagrande.com/cent.html[planetagrande.com]
+* `inside.psd` (1 site) https://web.archive.org/web/20110926050418id_/http://e-global-opportunities.org/distressed.htm[e-global-opportunities.org]
+* `internationallll.psd` (1 site) https://web.archive.org/web/20110208071937id_/http://newsworldintl.com/[newsworldintl.com]
+* `johnny.psd` (1 site) https://web.archive.org/web/20040113025122id_/http://alljohnny.com/[alljohnny.com]
+* `learning english.psd` (1 site) https://web.archive.org/web/20091015110925id_/http://www.hienglish.net/[hienglish.net]
+* `news.psd` (1 site) https://web.archive.org/web/20061022003547id_/http://www.globaltourist.net/related.htm[globaltourist.net]
+* `page.psd` (1 site) https://web.archive.org/web/20090923220323id_/http://www.planetagrande.com/cent.html[planetagrande.com]
+* `pagelayout.psd` (1 site) https://web.archive.org/web/20040113101623id_/http://alljohnny.com/links.html[alljohnny.com]
+* `pbasketball.psd` (1 site) https://web.archive.org/web/20101229100006id_/http://half-court.net/[half-court.net]
+* `pg1a.psd` (1 site) https://web.archive.org/web/20101222134443id_/http://datacut.net/[datacut.net]
+* `pg1c.psd` (1 site) https://web.archive.org/web/20110207150839id_/http://webofcheer.com/[webofcheer.com]
+* `resource-page.psd` (1 site) https://web.archive.org/web/20120519025433id_/http://pi-resources.net/resources.html[pi-resources.net]
+* `second level.psd` (1 site) https://web.archive.org/web/20110226042156id_/http://www.welcometonyc.net/museums.htm[welcometonyc.net]
+* `sports3.psd` (1 site) https://web.archive.org/web/20101229185221id_/http://news-break.net/[news-break.net]
+
+https://web.archive.org/web/20110207095122id_/http://dojo-temple.com/home.html[dojo-temple.com] contains a unique comment:
+```<!-- Save for Web Slices (dragon.psd) -->
+```
+The two halves of the image are called `dragon_01.gif` and `dragon_02.gif` to match. See https://helpx.adobe.com/ie/photoshop/using/slicing-web-pages.html[Adobe's description of Save for Web].
+
+A few other names give us clues about how the designers reused their work.
+* On easytraveleurope.com even the https://web.archive.org/web/20100323094425id_/http://easytraveleurope.com/france.html[France] and https://web.archive.org/web/20100323094505id_/http://easytraveleurope.com/italy.html[Italy] pages say `England.psd`. The country in the title changes with the page.
+* https://web.archive.org/web/20110208071937id_/http://newsworldintl.com/[newsworldintl.com] spells it `internationallll.psd` in both the preload script and the slices comments.
+* https://web.archive.org/web/20080614015449id_/http://www.yourglobalecon.com/[yourglobalecon.com] and https://web.archive.org/web/20110207220642id_/http://conquermstoday.com/[conquermstoday.com] both have `idea.psd`, an 800-pixel-wide `index_header.jpg` and buttons with filenames ending in `_btn_rollover.jpg`.
+* All three sites with `page2.psd` have a 780-pixel-wide table. On https://web.archive.org/web/20101228230643id_/http://abbozzo.net/[abbozzo.net] and https://web.archive.org/web/20110202183514id_/http://feasting-today.com/[feasting-today.com] the first twelve slices form four columns 195 pixels wide and three rows 100, 99 and 100 pixels high. Even `forum.jpg` is in the same position. On https://web.archive.org/web/20100923025109id_/http://first-solo-aviation.com/[first-solo-aviation.com] the first row has seven slices of varying widths. The match between the art and restaurant sites is therefore much more specific than the filename alone.
 
 = Shared SSL
 {parent=Possible HTML information leaks}
@@ -8750,7 +8784,7 @@ It would be fun to actually reverse search into one of their stock image provide
 = Split images
 {synonym}
 
-Many of the website banners are composed of several images cut up.
+Many of the website banners are composed of several images cut up. For the original Photoshop filenames left in the HTML see <Adobe ImageReady project name leaks>.
 
 Often stock images were first assembled into the banner, and then the resulting image was cut.
 
@@ -9021,11 +9055,7 @@ grep: worldedgenews.com/index.html: binary file matches
 = HTML title element
 {parent=HTML analysis}
 
-The discoverty of a <possible HTML information leaks> on HTML `<title>` of https://web.archive.org/web/20110207150839/http://webofcheer.com/[webofcheer.com] which is cryptically set as:
-``
-pg1c
-``
-motivated us to download all HTML and have a grep.
+See <Adobe ImageReady project name leaks> for titles that match Photoshop filenames.
 
 We started grepping with:
 ``
