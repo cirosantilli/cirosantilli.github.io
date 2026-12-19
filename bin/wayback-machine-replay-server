@@ -4,7 +4,10 @@
 Usage: wayback-machine-replay-server path/to/cia-2010-websites-dump \
                                       path/to/cia-2010-websites-dump-external
 
-where the the reference data can be found at:
+You can also run wayback-machine-replay-server . inside a HOST directory
+with timestamp directories, with or without meta.json. Pass . ../www.HOST to include both.
+
+Reference data:
 https://github.com/cirosantilli/cia-2010-websites-dump
 
 Supports HOST/meta.json, HOST/14-digit-capture/PATH, legacy indexes and site-review manifests.
@@ -184,8 +187,10 @@ class Archive:
             record = files[path]
             records[key].setdefault(stamp, record)
             if alias and canonical(alias): records[canonical(alias)].setdefault(stamp, record)
-            if key[1].endswith('/index.html') and not key[2]:
-                records[(key[0], key[1][:-10], '')].setdefault(stamp, record)
+            # Loose crawls save /?t=1 as index.html?t=1. Keep the query on
+            # the directory alias without guessing over an explicit manifest.
+            if key[1].endswith('/index.html') and (not key[2] or metadata is None):
+                records[(key[0], key[1][:-10], key[2])].setdefault(stamp, record)
         # Manifests preserve query strings, redirect aliases and response MIME types.
         for root in self.roots:
             if root.name == 'site-mirrors':
@@ -200,9 +205,13 @@ class Archive:
             external = set()
             index = next((root / name for name in ('meta.json', 'external-captures.json', 'map.json')
                           if (root / name).is_file()), root / 'meta.json')
+            # A host has timestamp directories directly under it. Older
+            # light scans have no manifest, and legacy dump roots can have one.
+            single_host = any(
+                STAMP.fullmatch(child.name) and child.is_dir() for child in root.iterdir())
             # Load all host indexes before resolving cross-host redirects.
             entries = {}
-            indexes = [index] if index.is_file() else (
+            indexes = [index] if single_host or index.is_file() else (
                 host / 'meta.json' for host in root.iterdir()
                 if not host.name.startswith('.') and not host.is_symlink() and host.is_dir())
             for manifest in indexes:
@@ -219,7 +228,10 @@ class Archive:
                 parts = Path(relative).parts
                 if len(parts) < 3 or not STAMP.fullmatch(parts[1]):
                     continue
-                path = root / relative
+                # Per-host manifests still store HOST/TIMESTAMP/PATH.
+                if single_host and parts[0] != root.name:
+                    continue
+                path = root.joinpath(*parts[1:]) if single_host else root / relative
                 if path.resolve() != path or not path.is_relative_to(root):
                     continue
                 if index.name == 'meta.json' and isinstance(row, dict):
@@ -234,7 +246,7 @@ class Archive:
                 else:
                     continue
                 external.add(path)
-            for sidecar in sorted(root.glob('*/*/*.external.json')):
+            for sidecar in sorted(root.glob('*/*.external.json' if single_host else '*/*/*.external.json')):
                 if sidecar in external:
                     continue
                 try:
@@ -248,8 +260,9 @@ class Archive:
                     continue
             if not self.include_loose:
                 continue
-            for host in sorted(root.iterdir()):
-                if not host.is_dir() or host.name.startswith('.') or '.' not in host.name: continue
+            hosts = [root] if single_host else sorted(root.iterdir())
+            for host in hosts:
+                if not single_host and (not host.is_dir() or host.name.startswith('.') or '.' not in host.name): continue
                 for capture in sorted(host.iterdir()):
                     if not capture.is_dir() or not STAMP.fullmatch(capture.name): continue
                     declared_hosts.add(host.name)
@@ -540,7 +553,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('roots', type=Path, nargs='*', metavar='PATH',
-                        help='One or more archive roots in precedence order. Defaults to the current directory.')
+                        help='Archive roots or hostname folders in precedence order. Defaults to the current directory.')
     parser.add_argument('--port', type=int, default=8001)
     parser.add_argument('--timestamp', default='20110203000000', help='Preferred homepage date, YYYYMMDDhhmmss')
     args = parser.parse_args()
@@ -555,7 +568,8 @@ def main():
     server = ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
     server.archive, server.stamp = archive, args.timestamp
     print(f'Site: http://127.0.0.1:{server.server_port}/', flush=True)
-    print(f'Indexed {archive.file_count:,} files across {len(archive.by_host):,} domains. Sources stay unchanged.', flush=True)
+    domains = len(archive.by_host)
+    print(f'Indexed {archive.file_count:,} files across {domains:,} domain{"s" if domains != 1 else ""}. Sources stay unchanged.', flush=True)
     print('Use Refresh files from disk to include ongoing downloads. Ctrl-C stops the server.', flush=True)
     try: server.serve_forever()
     except KeyboardInterrupt: pass

@@ -16,7 +16,7 @@ def parse_target(domain, link, scheme):
     elif link.endswith(r'\comment[[original host unknown]]'):
         path = link.removesuffix(r'\comment[[original host unknown]]')
         return 'commsPath', '/' + path.removeprefix('/')
-    elif re.fullmatch(r'/?[\w.-]+(?::\d+)?(?:/[\w.-]+)*', link):
+    elif re.fullmatch(r'/?[\w.-]+(?::\d+)?(?:/[\w.~-]+)*', link):
         host, slash, _ = link.partition('/')
         has_host = slash and re.fullmatch(r'(?:[\w-]+\.)+[\w-]+(?::\d+)?', host)
         target = link if has_host else f"{domain}/{link.removeprefix('/')}"

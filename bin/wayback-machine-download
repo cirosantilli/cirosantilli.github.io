@@ -40,16 +40,13 @@ import re
 import threading
 import time
 from types import SimpleNamespace
-from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit, urlencode, unquote, unquote_plus, quote
+from urllib.parse import parse_qs, parse_qsl, urljoin, urlsplit, urlunsplit, urlencode, unquote, unquote_plus, quote
 from weakref import WeakValueDictionary
 
 import requests
 
-# scan-light and the offline fixtures also load this executable by filename.
-if str(Path(__file__).resolve().parent) not in sys.path:
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-import wayback_metadata
-
+MANIFEST = 'meta.json'
+NAME_LIMIT = 255
 BASE = Path.cwd()
 STATE = BASE / 'site-review'
 MIRROR = BASE / 'site-mirrors'
@@ -195,6 +192,126 @@ def with_failure_entries(metadata, statuses, reviewed):
     return dict(sorted(entries.items()))
 
 
+def host_manifest_path(root, host):
+    if (not host or host.startswith('.') or host == MANIFEST
+            or any(c in host for c in '/\\\0@') or len(os.fsencode(host)) > NAME_LIMIT):
+        raise ValueError(f'Unsafe metadata host: {host!r}')
+    folder = root / host
+    path = folder / MANIFEST
+    if folder.is_symlink() or path.is_symlink():
+        raise ValueError(f'Symlink in metadata path: {path}')
+    return path
+
+
+def metadata_host(url, entry=None):
+    # A redirect alias travels with its saved body. Keep a multi-destination
+    # request intact under its request host if there is no unique destination.
+    if entry:
+        hosts = {row['path'].split('/', 1)[0] for row in entry.get('captures', [entry])
+                 if 'path' in row and not row['path'].startswith('.by-url/')}
+        if len(hosts) == 1:
+            return hosts.pop()
+    match = re.fullmatch(r'https?://web\.archive\.org/web/\d+[a-z_]*/(https?://.+)', url, re.I)
+    if match:
+        return urlsplit(match[1]).netloc
+    parsed = urlsplit(url)
+    if parsed.hostname == 'web.archive.org' and parsed.path == '/cdx/search/cdx':
+        target = parse_qs(parsed.query).get('url', [''])[0]
+        return urlsplit(target if '://' in target else '//' + target).netloc
+    raise ValueError(f'Cannot determine metadata host for {url!r}')
+
+
+def partition_metadata(entries):
+    groups = defaultdict(dict)
+    for url, entry in entries.items():
+        groups[metadata_host(url, entry)][url] = entry
+    return groups
+
+
+def host_manifests(root):
+    for folder in root.iterdir():
+        if folder.name.startswith('.') or folder.is_symlink() or not folder.is_dir():
+            continue
+        path = folder / MANIFEST
+        if path.is_file() and not path.is_symlink():
+            yield path
+
+
+def read_metadata(root):
+    old = root / MANIFEST
+    if old.is_file():
+        return json.loads(old.read_text())
+    result = {}
+    for path in host_manifests(root):
+        group = json.loads(path.read_text())
+        if result.keys() & group.keys():
+            raise ValueError(f'Duplicate Wayback URL in {path}')
+        result.update(group)
+    return result
+
+
+def write_metadata(path, entries, mode=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            json.dump(entries, stream, indent=2)
+            stream.write('\n')
+            if mode is not None:
+                os.fchmod(stream.fileno(), mode & 0o777)
+            stream.close()
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def unique_metadata_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f'Duplicate JSON key: {key!r}')
+        result[key] = value
+    return result
+
+
+def split_legacy_metadata(root, *, dry_run=False, convert=None):
+    """Migrate a root index, verifying every host file before removing the original."""
+    old = root / MANIFEST
+    if old.is_symlink():
+        raise ValueError(f'Symlink in metadata path: {old}')
+    if not old.exists():
+        if not root.is_dir():
+            raise NotADirectoryError(root)
+        return None
+    original = old.read_bytes()
+    entries = json.loads(original, object_pairs_hook=unique_metadata_keys)
+    if convert:
+        entries = convert(entries)
+    if not isinstance(entries, dict) or not all(isinstance(v, dict) for v in entries.values()):
+        raise ValueError(f'Expected a Wayback URL index in {old}')
+    groups = partition_metadata(entries)
+    pending = []
+    for host, group in groups.items():
+        path = host_manifest_path(root, host)
+        if path.exists():
+            if json.loads(path.read_text(), object_pairs_hook=unique_metadata_keys) != group:
+                raise ValueError(f'Conflicting metadata in {path}, keeping {old}')
+        else:
+            pending.append((path, group))
+    if not dry_run:
+        mode = old.stat().st_mode
+        for path, group in pending:
+            write_metadata(path, group, mode)
+        for host, group in groups.items():
+            path = host_manifest_path(root, host)
+            if json.loads(path.read_text(), object_pairs_hook=unique_metadata_keys) != group:
+                raise ValueError(f'Verification failed for {path}, keeping {old}')
+        if original != old.read_bytes():
+            raise ValueError(f'{old} changed during migration, keeping it')
+        old.unlink()
+    return len(entries), len(groups)
+
+
 class FailedDownloads:
     """Route requests to independent per-host logs, including CDX-only hosts."""
 
@@ -206,7 +323,7 @@ class FailedDownloads:
         self.hosts = {}
         with self.lock_path.open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            wayback_metadata.split(root, convert=self.convert_legacy)
+            split_legacy_metadata(root, convert=self.convert_legacy)
 
     def convert_legacy(self, entries):
         if 'failed_urls' in entries or 'missing_urls' in entries:
@@ -216,24 +333,24 @@ class FailedDownloads:
         return entries
 
     def for_host(self, host):
-        path = wayback_metadata.host_path(self.root, host)
+        path = host_manifest_path(self.root, host)
         if host not in self.hosts:
             self.hosts.setdefault(host, HostDownloads(path, self.lock_path, self.migrate))
         return self.hosts[host]
 
     def update(self, url, status=None, capture=None, redirect=None):
-        self.for_host(wayback_metadata.owner(url)).update(url, status, capture, redirect)
+        self.for_host(metadata_host(url)).update(url, status, capture, redirect)
 
     def status(self, url, indexed_status=None):
-        return self.for_host(wayback_metadata.owner(url)).status(url, indexed_status)
+        return self.for_host(metadata_host(url)).status(url, indexed_status)
 
     def entry(self, url):
-        log = self.for_host(wayback_metadata.owner(url))
+        log = self.for_host(metadata_host(url))
         log.update()
         return log.meta.get(url, {})
 
     def retries(self):
-        for path in wayback_metadata.manifests(self.root):
+        for path in host_manifests(self.root):
             log = self.for_host(path.parent.name)
             log.update()
             yield from (url for url, status in log.statuses.items() if status == 'retry')
@@ -1080,7 +1197,7 @@ def kill_managed_tor(output):
 
 @contextmanager
 def managed_tor(count):
-    """Launch the pool, wait for every bootstrap, and reap every owned child."""
+    """Use only bootstrapped instances and reap every owned child."""
     with tempfile.TemporaryDirectory(prefix=f'wayback-tor-{os.getuid()}-') as folder, ExitStack() as logs:
         root = Path(folder)
         config = root / 'torrc'
@@ -1111,6 +1228,7 @@ def managed_tor(count):
                 endpoints.append(endpoint)
             deadline = time.monotonic() + 180
             next_report = time.monotonic() + 15
+            ready_deadline = None
             ready = set()
             bootstrap = {}
             last_warning = {}
@@ -1130,6 +1248,16 @@ def managed_tor(count):
                         raise RuntimeError(f'Tor {number} exited during startup ({child.returncode}): {reason}')
                 if len(ready) < count:
                     now = time.monotonic()
+                    # Allow slower peers to catch up without blocking a usable pool.
+                    if ready and ready_deadline is None:
+                        ready_deadline = min(deadline, now + 15)
+                    if ready_deadline is not None and now >= ready_deadline:
+                        for number, child in enumerate(children, 1):
+                            if number not in ready:
+                                report(f'Skipping Tor {number} at {bootstrap.get(number, "0%")}'
+                                       + (f': {last_warning[number]}' if number in last_warning else ''))
+                                child.terminate()
+                        break
                     if now >= next_report or now >= deadline:
                         waiting = sorted(set(range(1, count + 1)) - ready)
                         detail = ', '.join(f'{n} at {bootstrap.get(n, "0%")}' for n in waiting[:5])
@@ -1141,8 +1269,8 @@ def managed_tor(count):
                         report(status)
                         next_report = now + 15
                     STOP.wait(0.25)
-            report(f'{count}/{count} Tor instances ready')
-            yield endpoints
+            report(f'{len(ready)}/{count} Tor instances ready')
+            yield [endpoints[n - 1] for n in sorted(ready)]
         finally:
             for child in children:
                 if child.poll() is None:
@@ -1347,9 +1475,7 @@ DOCUMENT_WRITE = re.compile(
 JS_ESCAPE = re.compile(r"\\(u\{[0-9A-Fa-f]{1,6}\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|\r\n|.)", re.S)
 HTML_START = re.compile(rb'^\s*(?:<\?xml[^>]*>\s*)?(?:<!doctype\s+html|<html|<head|<body|<frameset)\b', re.I)
 SIDECAR = '.external.json'
-MANIFEST = 'meta.json'
 LEGACY_INDEXES = ('external-captures.json', 'map.json')
-NAME_LIMIT = 255
 QUERY_SEPARATOR = '%3F'
 WINDOWS_DEVICE = re.compile(r'(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9]|LPT[1-9])(?:\.|$)', re.I)
 HTML_SUFFIXES = {'.html', '.htm', '.xhtml', '.shtml', '.php', '.asp', '.aspx', '.jsp', '.svg'}
@@ -1622,13 +1748,13 @@ class ExternalArchive:
         return statuses
 
     def load_manifest(self):
-        saved = wayback_metadata.read_all(self.root)
-        if self.manifest_path.exists() and any(wayback_metadata.manifests(self.root)):
-            raise ValueError(f'Mixed metadata indexes. Finish migrating {self.root} with wayback_metadata.py')
+        saved = read_metadata(self.root)
+        if self.manifest_path.exists() and any(host_manifests(self.root)):
+            raise ValueError(f'Mixed metadata indexes in {self.root}. Check root and per-host meta.json files for conflicts.')
         if saved or self.manifest_path.exists():
             if not self.manifest_path.exists():
                 # load_manifest consumes fields, so keep an independent snapshot.
-                self.host_indexes = wayback_metadata.partition(deepcopy(saved))
+                self.host_indexes = partition_metadata(deepcopy(saved))
             state = {}
             if self.db:
                 state = {path: dict(site=site, requested_capture=anchor, bytes=size, sha256=digest)
@@ -1756,13 +1882,13 @@ class ExternalArchive:
             if http:
                 stored.setdefault(url, {})['http'] = http
         stored = with_failure_entries(stored, self.failure_statuses, self.reviewed)
-        groups = wayback_metadata.partition(stored)
+        groups = partition_metadata(stored)
         for host, group in groups.items():
             if self.host_indexes.get(host) != group:
-                wayback_metadata.write(wayback_metadata.host_path(self.root, host), group)
+                write_metadata(host_manifest_path(self.root, host), group)
                 self.host_indexes[host] = deepcopy(group)
         for host in self.host_indexes.keys() - groups.keys():
-            wayback_metadata.host_path(self.root, host).unlink(missing_ok=True)
+            host_manifest_path(self.root, host).unlink(missing_ok=True)
             del self.host_indexes[host]
         self.manifest_path.unlink(missing_ok=True)
         self.uses_dirty = False
@@ -2301,7 +2427,8 @@ class MirrorWorker:
         sockets = getattr(args, 'tor_sockets', None)
         endpoint = sockets[number % len(sockets)] if sockets else None
         if endpoint:
-            self.port = f'managed-{number % len(sockets) + 1}'
+            # A skipped instance leaves a gap in the socket and control IDs.
+            self.port = 'managed-' + endpoint.name.removeprefix('socks-')
         if self.port:
             shim = SimpleNamespace(BASE=self.root, requests=requests, DeferredFetch=DeferredFetch, save=save,
                                    SOCKS_SOCKET=endpoint,
@@ -3428,7 +3555,7 @@ CLI_EPILOG = """\
 Captures are saved as HOST/TIMESTAMP/PATH under the output directory.
 
 Each host records capture metadata in HOST/meta.json. Paths remain relative
-to the mirror root. To split a legacy mirror offline, run wayback_metadata.py ROOT.
+to the mirror root. Legacy root indexes are migrated automatically on download.
 http.status is the numeric
 HTTP status and is omitted for 200. http.headers contains fields replayed with X-Archive-Orig-,
 using lowercase names without the prefix and arrays for repeated fields.
@@ -3515,7 +3642,7 @@ def main():
     parser.add_argument('--cache-dump', type=Path, help='Optional additional mirror to reuse')
     parser.add_argument('--rate-dir', type=Path, help='Shared rate gate; default: WORK_DIR/tor-top, compatible with the discovery scanner')
     proxy = parser.add_mutually_exclusive_group()
-    proxy.add_argument('--tor', type=int, metavar='N', help='Start N private Tor instances (one worker per instance by default)')
+    proxy.add_argument('--tor', type=int, metavar='N', help='Start N private Tor instances. Proceed with ready instances 15s after the first connects (one worker per ready instance by default)')
     proxy.add_argument('--tor-kill', action='store_true', help='Stop downloader-managed Tor instances for this output directory and exit')
     proxy.add_argument('--ports', '--tor-ports', type=parse_ports, help='Existing Tor SOCKS ports, e.g. 9051-9070; configures missing control sockets for running tor-army instances')
     parser.add_argument('--tor-config-dir', type=Path, default=Path.home() / 'etc/tor', help='tor-army configs and local control sockets (default: %(default)s)')
@@ -3560,6 +3687,7 @@ def main():
         parser.error('--workers must be between 1 and 20')
     if args.ports and args.workers not in (None, 1):
         parser.error('Use --ports or --workers; Tor mode uses one worker per port')
+    default_workers = args.workers is None
     args.workers = args.workers or args.tor or 1
     if not 1 <= args.interval <= 60 or any(getattr(args,k) <= 0 for k in ('max_files','max_pages','max_requests','max_bytes','max_file_bytes')) or not 0 <= args.index_limit <= 1000 or not 0 <= args.depth <= 3 or not 1 <= args.passes <= 3:
         parser.error('Invalid limits')
@@ -3685,7 +3813,7 @@ def main():
         print(f'Skipped {len(skipped_dates)} domains outside their capture windows.')
     retry_at_end = args.retry_failed and not args.offline
     if not rows and not (retry_at_end and selected_rows and any(
-            root.is_dir() and ((root / MANIFEST).is_file() or any(wayback_metadata.manifests(root)))
+            root.is_dir() and ((root / MANIFEST).is_file() or any(host_manifests(root)))
             for root in (MIRROR, external_root) if root is not None)):
         if args.failed_only:
             print('No failed URLs in the selected domains and date ranges.')
@@ -3731,6 +3859,8 @@ def main():
                 print('No failed URLs in the selected domains and date ranges.')
                 return
             args.tor_sockets = stack.enter_context(managed_tor(args.tor)) if args.tor and not args.offline else []
+            if args.tor_sockets and default_workers:
+                args.workers = len(args.tor_sockets)
             return run_downloads(args, rows, plan, cache, selected_rows, repair_jobs)
     except (KeyboardInterrupt, InterruptedError):
         return 130

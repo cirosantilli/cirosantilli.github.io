@@ -192,7 +192,13 @@ It also mentions that other countries besides Iran and Chine were also likely ta
 {source=https://www.reuters.com/investigates/special-report/usa-spies-iran/}
 
 \Image[www.reuters.com_investigates_special-report_usa-spies-iran_applet_reconstruction.jpg]
-{title=Reuters reconstruction of what the iraniangoals.com applet would have looked like}
+{title=Reuters reconstruction of what the https://web.archive.org/web/20090411072857/http://iraniangoals.com/[iraniangoals.com] applet would have looked like}
+{description=Our Codex-powered reverse engineering and reconstruction clarified to us that this reconstruction is not fully accurate, and is a bit of a mishmash between https://web.archive.org/web/20090411072857/http://iraniangoals.com/[iraniangoals.com], which has <JS password-only> comms, not JAR, and https://web.archive.org/web/20110202091917/http://iraniangoalkicks.com/clamping.jar[iraniangoalkicks.com], which has <JAR password-only>.
+
+We are certain that the JAR in question comes from `iraniangoalkicks.com` because the screenshot contains the string `rolling.Huongxu`, which is the JAR class of the JAR for `iraniangoalkicks.com` and no other website. Codex cannot figure out the meaning of this name, and believes it to be of Vietnamese origin.
+
+Furthermore, <JAR password-only> login prompt would not have created a pop-up such as this, it would have instead been embedded in part of the website. The researchers must have been running the applet directly with Java to see that window, much like we can do with `reconstrut.py --native`.
+}
 {source=https://www.reuters.com/investigates/special-report/usa-spies-iran/}
 
 **29 September 2022**: on the same day that Reuters published their report, Citizenlab, which Reuters used as analysts for the article, https://citizenlab.ca/2022/09/statement-on-the-fatal-flaws-found-in-a-defunct-cia-covert-communications-system/[also simultaneously published their more technical account of things at "Statement on the fatal flaws found in a defunct CIA covert communications system"].
@@ -397,7 +403,7 @@ In retrospect however, this website was likely a bad idea, since the massive pop
 
 \Image[cia-2010-covert-communication-websites/screenshots/alljohnny.com-2011.jpg]
 {title=2011 <Wayback Machine> archive of https://web.archive.org/web/20110207134126/http://alljohnny.com/[alljohnny.com]}
-{description=Although alljohnny.com is one of the original <Reuters examples>, we are highlighting this screenshot here because the Reuters provided screenshot is from the extremely early https://web.archive.org/web/20040113025122/http://alljohnny.com/[2004 version of the site], and it is interesting to see how this unique example was later updated in this 2011 version, the only known such case so far. The lack of OPSEC awareness is mind blowing, them reusing a domain like that after so many years in a completely new threat environment and possibly for a new asset.}
+{description=Although alljohnny.com is one of the original <Reuters examples>, we are highlighting this screenshot here because the Reuters provided screenshot is from the extremely early https://web.archive.org/web/20040113025122/http://alljohnny.com/[2004 version of the site], and it is interesting to see how this <Website with Website with significant updates>[rare example was later updated in this 2011 version]. The lack of OPSEC awareness is mind blowing, them reusing a domain like that after so many years in a completely new threat environment and possibly for a new asset.}
 {source=https://web.archive.org/web/20040113025122/http://alljohnny.com/}
 
 \Image[cia-2010-covert-communication-websites/screenshots/webofcheer.com-scroll.jpg]
@@ -527,7 +533,7 @@ In English, so more deniable:
 "Almost democracies":
 * Philippines (1: https://web.archive.org/web/20101229100006/http://half-court.net/[half-court.net])
 * Croatia (2: http://cqcounter.com/whois/www/european-footballer.com.html[european-footballer.com], https://web.archive.org/web/20110207151935/http://stara-turistick.com/[stara-turistick.com])
-* Thailand (1: https://web.archive.org/web/20110202143130/http://thefairwaysaregreen.com/[thefairwaysaregreen.com])
+* Thailand (2: https://web.archive.org/web/20110201170725/http://goldenglowfootball.com/[goldenglowfootball.com], https://web.archive.org/web/20110202143130/http://thefairwaysaregreen.com/[thefairwaysaregreen.com])
 * Peru (1: https://web.archive.org/web/20110207112452/http://todosperuahora.com/[todosperuahora.com])
 Ciro couldn't help but feel as if looking through the Eyes of <Sauron> himself!
 
@@ -591,13 +597,13 @@ mv tmp.json ../media/cia-2010-covert-communication-websites/hits.json
 
 We have also made a dump of the websites extracted from the Wayback Machine at: <CIA 2010 websites dump>.
 
-The main criteria to consider a website as a hit is for it to have a <Wayback Machine> archive with an archived <communication mechanism>. <JS comms> are always quickly visually inspected, other mechanisms we look only at filename patterns for now. We also consider as hits websites that don't have archived comms, often the case for <CGI comms>, but which have two ore more of the following supporting evidence:
-* shares an IP range with other website
-* a Wayback Machine archive or <CQ Counter> screenshot strongly confirming visual style
-* an archived broken link to the possible comms
-Commented edge cases that didn't make the cut can be found mostly under <IP range search>{full} and <2013 DNS Census virtual host cleanup heuristic keyword searches>{full} and in machine readable form at https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/analyzed.json[analyzed.json].
-
-Comms link identifies the client file or server endpoint. Comms at lists pages that embed the client or display its form. An unlinked page name records a login or members link whose contents are unknown. Linked entries open verified captures. Paths are relative to the domain in the row. A hostname is shown when it differs from the listed domain. The protocol is shown only when it differs from the default (HTTPS for CGI, HTTP otherwise).
+The strongest and simplest criteria to consider a website as a hit is for it to have a <Wayback Machine> archive with an archived <communication mechanism> which matches another known reversed engineered comm. When there is no archived comms, which is often the case for <CGI comms>, we also consider as hits websites that which have either:
+* two or more of the following pieces of supporting evidence:
+  * shares an IP range with other website
+  * <CQ Counter> screenshot strongly confirming visual style
+  * an archived broken link to the possible comms
+* <Wayback Machine> archive with HTML, CSS or other elements closely matching other hits
+Commented edge cases that didn't make the cut can be found mostly under <Possible hits>{full}, <IP range search>{full} and <2013 DNS Census virtual host cleanup heuristic keyword searches>{full} and in machine readable form at https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/analyzed.json[analyzed.json].
 
 || IP
 || Domain
@@ -622,6 +628,28 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | <sliced images>https://web.archive.org/web/20110128180410/http://24hoursprimenews.com/images/index_01.jpg{ref}https://web.archive.org/web/20110128180311/http://24hoursprimenews.com/images/index_02.jpg{ref}
 
 | <Hits without nearby IP hits>[?]
+| al-arabnews.net
+| https://web.archive.org/web/20101228234102/http://al-arabnews.net/[2010]
+| <CGI>
+| host.hostassured.com/al-arabnews.net/cgi-bin/today.cgi
+| https://web.archive.org/web/20101228234102/http://al-arabnews.net/[/]
+| Arabic
+|
+| news
+| The menu item ميدان (square or arena) links to `today.cgi`, as does Subscriber Login on yttnews.com. On al-newsarab.com the same Arabic label links to `members.html`. Both Arabic sites open it with `target="_parent"`. We also found 24 of the links from al-arabnews.net on https://web.archive.org/web/20110819192331id_/http://globalprovincesnews.com/[globalprovincesnews.com].
+
+| <Hits without nearby IP hits>[?]
+| al-newsarab.com
+| https://web.archive.org/web/20110207155226/http://al-newsarab.com/[2011]
+|
+|
+| \https://www.al-newsarab.com/members.html
+| Arabic
+|
+| news
+| The ميدان link opens `members.html` over HTTPS. Compare the same label on al-arabnews.net. We also found 20 matching URLs on https://web.archive.org/web/20110210072414id_/http://arabicnewstoday.com/[arabicnewstoday.com], with ten consecutive links in the same order from Echo Beirut to Ramattan. Together with al-newsarab.com, this is another example of supreme creativity by the part of the CIA.
+
+| <Hits without nearby IP hits>[?]
 | beisbol-del-mundo.com
 | https://web.archive.org/web/20110202113807/http://beisbol-del-mundo.com/[2011]
 | <JS password-only>
@@ -631,6 +659,28 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 |
 | sports, baseball
 | Béisbol del Mundo. Copyright 2007.
+
+| <Hits without nearby IP hits>[?]
+| branchesofnews.com
+| https://web.archive.org/web/20110207195710/http://branchesofnews.com/[2011]
+|
+|
+| \https://dprhcp111.doteasy.com/~branchne/forum.php
+| English
+|
+| news
+| Compare the source with https://web.archive.org/web/20110208070913id_/http://news-source-express.com/[news-source-express.com]. Ten consecutive logos, from `logo_msnbc.jpg` to `logo_espn.jpg`, have the same filenames, dimensions and destination URLs in the same order. Another 19 logos have the same filenames and links as on https://web.archive.org/web/20101225180538id_/http://info-ology.net/[info-ology.net]. The first seven menu items open in the `content` iframe. Forum opens a Doteasy page in `_parent`. Broken but http://cqcounter.com/whois/www/branchesofnews.com.html well visible, it features a tree.
+
+| <Hits without nearby IP hits>[?]
+| branwennews.com
+| https://web.archive.org/web/20110207210458/http://branwennews.com/[2011]
+| <CGI>
+| branwennews.c3.hostexcellence.com/cgi-bin/foreign.cgi
+| https://web.archive.org/web/20110207210458/http://branwennews.com/[/]
+| English
+|
+| news
+| The https://web.archive.org/web/20110207210539/http://branwennews.com/images/mem_btn.jpg[Members button] opens `foreign.cgi`. The six blog names and URLs from NPR to The World Newser appear in the same order on both https://web.archive.org/web/20110202125224id_/http://factorforcenews.com/world.html[factorforcenews.com] and https://web.archive.org/web/20110129052411id_/http://www.cyhiraeth-intlnews.com/home.html[cyhiraeth-intlnews.com]. The adjacent `blog_icon.jpg` is byte-for-byte identical to the one on https://web.archive.org/web/20110131054130/http://segomonews.com/[segomonews.com]. TODO meaning of Branwen? Ancient Welsh name? https://en.wikipedia.org/wiki/Branwen
 
 | <Hits without nearby IP hits>[?]
 | breakingafghannews.com
@@ -754,6 +804,17 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | <sliced images>https://web.archive.org/web/20110201100034/http://global-view-news.com/images/banner_01.jpg{ref}https://web.archive.org/web/20110201100045/http://global-view-news.com/images/banner_02.jpg{ref}
 
 | <Hits without nearby IP hits>[?]
+| globalmotiononline.com
+| https://web.archive.org/web/20110129013522/http://globalmotiononline.com/[2011]
+| <CGI>
+| globalmotiononline.c5.hostexcellence.com/cgi-bin/crib.cgi
+| https://web.archive.org/web/20110129013522/http://globalmotiononline.com/[/]
+| English
+|
+| sports, triathlon
+| Compare the source with https://web.archive.org/web/20101226225311id_/http://world-news-online.net/[world-news-online.net] and https://web.archive.org/web/20111018021742id_/http://globalinvestmentnews.net/[globalinvestmentnews.net]. All three use an iframe named `middle_links`, initially showing `links_home.html`, with menu links to `links_*.html`. All three mark the same parts of the layout with HTML comments including `<!--begin #maincontent-->` and `<!--begin #left_bar-->`. On Global Motion the first six links target that iframe. MEMBERS opens `crib.cgi` on HostExcellence in `_parent`. Broken but http://cqcounter.com/whois/www/globalmotiononline.com.html visible.
+
+| <Hits without nearby IP hits>[?]
 | globaltourist.net
 | https://web.archive.org/web/20101024140137/http://globaltourist.net/[2010]
 | <JAR bandwidth meter>
@@ -762,7 +823,18 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | English
 |
 | travel
-| <sliced images>https://web.archive.org/web/20101229090818/http://globaltourist.net/images/index_01.jpg{ref}https://web.archive.org/web/20101229090840/http://globaltourist.net/images/index_04.jpg{ref}, <Feed2JS>. The header’s <sliced images> have a weird style however `<li><a id="banner1">&nbsp;</a></li>` and then filled with a CSS background image. This is a weird one, there is some chance that it is a legit website in the CIA style. Notably, https://web.archive.org/web/20120829122604/http://globaltourist.net/[at least as of August 2012 it had become a wordpress site] marked "Just another Media Network Online Sites site", which is a bit early. Likely they just watch for good domain drops and take over quickly. The last in-style archive is https://web.archive.org/web/20120301030918/http://www.globaltourist.net:80/[from March 2012], which is first followed by a Godaddy parked domain on https://web.archive.org/web/20120418194608/http://www.globaltourist.net:80/[April 2012]. This domain also has a https://web.archive.org/web/20031221163711/http://globaltourist.net/[2003 archive] which is almost certainly from the same authors as it also has a link to http://globaltourist.net/speed.jar[] and the upper left image is the same. Its history does however remember us of alljohnny.com, which had its 2004 version and then a 2010 rehash. Both of these versions contain `ImageReady Slices` mentions in them, characteristic of the <sliced images> fingerprint.
+| <sliced images>https://web.archive.org/web/20101229090818/http://globaltourist.net/images/index_01.jpg{ref}https://web.archive.org/web/20101229090840/http://globaltourist.net/images/index_04.jpg{ref}, <Feed2JS>. The header’s <sliced images> have a weird style however `<li><a id="banner1">&nbsp;</a></li>` and then filled with a CSS background image. https://web.archive.org/web/20120829122604/http://globaltourist.net/[As of August 2012 it had become a wordpress site] marked "Just another Media Network Online Sites site", which is a bit early. Likely they just watch for good domain drops and take over quickly. The last in-style archive is https://web.archive.org/web/20120301030918/http://www.globaltourist.net:80/[from March 2012], which is first followed by a Godaddy parked domain on https://web.archive.org/web/20120418194608/http://www.globaltourist.net:80/[April 2012]. This domain also has a https://web.archive.org/web/20031221163711/http://globaltourist.net/[2003 archive] which is a bit broken but certainly by the same authors as it shares some distinctive header art and also has a link to http://globaltourist.net/speed.jar[]. <Website with Website with significant updates>.
+
+| <Hits without nearby IP hits>[?]
+| goldenglowfootball.com
+| https://web.archive.org/web/20110201170725/http://goldenglowfootball.com/[2011]
+|
+|
+| \https://dprhcp120.doteasy.com/~ggfootba/goallog.php
+| Thai
+| Thailand
+| sports, football
+| Six menu items load football news in the `resize` iframe. The seventh, เวลาเป้าหมาย, opens `goallog.php` on the same Doteasy server as paronenews.com. Compare https://web.archive.org/web/20110201170856id_/http://goldenglowfootball.com/style.css[style.css] with https://web.archive.org/web/20110202113838id_/http://outdooractivesports.com/style.css[outdooractivesports.com]. Both stylesheets contain the same commented-out background colour `#3b433a` followed by a double 3px bottom border in `#2f422d`. The rule applies to `h4` here and `h5` on outdooractivesports.com.
 
 | <Hits without nearby IP hits>[?]
 | hassannews.net
@@ -864,6 +936,17 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 |
 
 | <Hits without nearby IP hits>[?]
+| javanews.info
+| https://web.archive.org/web/20130524084250/http://javanews.info/[2013]
+| <JS>
+|
+| https://web.archive.org/web/20130929011654/https://dprhcp123.doteasy.com/~cshamric/forum.php[forum.php]
+| Farsi
+|
+| news
+| The نام نويسی (registration) link takes us to Doteasy. The page links back to www.javanews.info. Compare the source with https://web.archive.org/web/20110207221611id_/http://breakingafghannews.com/[breakingafghannews.com]. Both set `displayDiv` to the ID of an empty div and `window.onload` to `func0`. Java News also sets `countDownDiv` and has styles for composing, displaying and uploading. The December captures of https://web.archive.org/web/20131225200958id_/https://dprhcp123.doteasy.com/~cshamric/weight.js[weight.js] and https://web.archive.org/web/20131225201001id_/https://dprhcp123.doteasy.com/~cshamric/allergies.js[allergies.js] are both HTML 404 pages, so we could not verify the JS variant. http://cqcounter.com/whois/www/javanews.info.html shows how it would have looked like with proper assets.
+
+| <Hits without nearby IP hits>[?]
 | latinamericanewsbeat.com
 | https://web.archive.org/web/20100513190714/http://latinamericanewsbeat.com/[2010]
 | <JAR password-only>
@@ -886,6 +969,28 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 |
 
 | <Hits without nearby IP hits>[?]
+| menewsweather.com
+| https://web.archive.org/web/20110128205010/http://menewsweather.com/[2011]
+|
+|
+| \https://xmenewsweather.merchantquest.net/breakingNews.html
+| Farsi
+| Iran
+| news, weather
+| "ME News and Weather", i.e. Middle East. Compare https://web.archive.org/web/20110210124501id_/http://my-weather-and-news.com/[my-weather-and-news.com]. We found 38 of the 42 distinct external links there, including 12 in a row starting at Ardabil, and 14 byte-identical images. The last item on the navigation bar leaves the news iframe for MerchantQuest, just like the Miembros link on https://web.archive.org/web/20080907112020id_/http://www.cultura-digital.net/[cultura-digital.net]. See <leaked hosting link>. http://cqcounter.com/whois/www/menewsweather.com.html shows the page properly.
+
+| <Hits without nearby IP hits>[?]
+| mid-east-news.com
+| https://web.archive.org/web/20130515052438/http://mid-east-news.com/[2013]
+| <JS>
+|
+| https://web.archive.org/web/20131014144619/https://headlines.mid-east-news.com/story.php[headlines.mid-east-news.com/story.php]
+| English
+|
+| news
+| The Members link opens https://web.archive.org/web/20131014144619id_/https://headlines.mid-east-news.com/story.php[story.php]. Compare its source with https://web.archive.org/web/20130929011654id_/https://dprhcp123.doteasy.com/~cshamric/forum.php[the registration page linked from javanews.info]. Both set `displayDiv` and `countDownDiv` to the IDs of two empty divs, assign `func0` to `window.onload`, then set `BusyImg` and `WebPage`. The CSS rules for `.lblTimeout`, `.lblWarn`, `.lblExpire`, `.button_compose`, `.button_display` and `.button_upload` match apart from whitespace. We have no copies of `world.js` or `local.js` to identify the JS variant. http://cqcounter.com/whois/www/mid-east-news.com.html shows the page properly.
+
+| <Hits without nearby IP hits>[?]
 | mideastgulfnews.com
 | https://web.archive.org/web/20110201133416/http://mideastgulfnews.com/[2011]
 | <JS password-only>
@@ -906,6 +1011,17 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 |
 | news
 | copyright 2008
+
+| <Hits without nearby IP hits>[?]
+| midfield-football.com
+| https://web.archive.org/web/20100816120537/http://midfield-football.com/[2010]
+|
+|
+| \https://midfield-football.c4.ixwebhosting.com/members.html
+| English
+|
+| sports, football
+| Eighteen of the 19 URLs on https://web.archive.org/web/20100817181309id_/http://midfield-football.com/live_scores.html[live_scores.html] also appear on https://web.archive.org/web/20080501091600id_/http://iraniangoalkicks.com/livescores.html[livescores.html on iraniangoalkicks.com] two years earlier. Ten consecutive links appear in the same order. Several descriptions also match verbatim, including Live 4 Soccer and LiveScore.com. Both pages are titled Untitled Document. The Members image on the homepage leads to an IX Web Hosting page like the <leaked hosting link> on ashoka-gemstones.com. http://cqcounter.com/whois/www/midfield-football.com.html is the small square of death.
 
 | <Hits without nearby IP hits>[?]
 | my-weather-and-news.com
@@ -963,6 +1079,28 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | copyright 2007
 
 | <Hits without nearby IP hits>[?]
+| news-source-express.com
+| https://web.archive.org/web/20110208070913/http://news-source-express.com/[2011]
+| <CGI>
+| secure1.accu-find.com/news-source-express-bin/global.cgi
+| https://web.archive.org/web/20110208070913/http://news-source-express.com/[/]
+| English
+|
+| news
+| A rectangle on `banner_04.jpg` is labelled `LOGIN PAGE` in the HTML. The https://web.archive.org/web/20110208071228id_/http://news-source-express.com/style.css[stylesheet] has the same “Always put at the begining of the css to eliminate the bullets” typo as d-words.com. We also found ten byte-identical graphics on newsandweathersource.com, including `logo_newser.jpg`, `logo_espn.jpg` and `logo_guardian.jpg`. Compare the 13 consecutive links from BBC World Service to EIN News on https://web.archive.org/web/20130616092030id_/http://www.newsandweathersource.com/[that site].
+
+| <Hits without nearby IP hits>[?]
+| newsandweathertoday.com
+| https://web.archive.org/web/20110208063146/http://newsandweathertoday.com/[2011]
+|
+|
+| \https://xnewsandweathertoday.MerchantQuest.net/login.html
+| English
+|
+| news, weather
+| The first seven menu items open local pages in the `text` iframe. News Forum links to MerchantQuest, as does the <leaked hosting link> behind Miembros on cultura-digital.net. Compare the directory with https://web.archive.org/web/20110620074358id_/http://dailynewsandsports.com/[dailynewsandsports.com]. We found 25 identical external URLs, including five in a row from the ABC News video index through BBC World Service, and the same C-SPAN Windows Media link. http://cqcounter.com/whois/www/newsandweathertoday.com.html shows well.
+
+| <Hits without nearby IP hits>[?]
 | newsdelivered.net
 | https://web.archive.org/web/20101226034643/http://newsdelivered.net/[2010]
 | <JAR password-only>
@@ -972,6 +1110,28 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 |
 | news
 | <Feed2JS>, <sliced images>
+
+| <Hits without nearby IP hits>[?]
+| newsfocussite.net
+| https://web.archive.org/web/20110109075032/http://newsfocussite.net/[2011]
+| <CGI>
+| \https://secure-cart.net/~nfs/cgi-bin/house.cgi
+| https://web.archive.org/web/20110109075032/http://newsfocussite.net/[/]
+| English
+|
+| news
+| Logon goes to an account with the initials of News Focus Site. Compare https://web.archive.org/web/20110109075043id_/http://newsfocussite.net/focusstyle.css[focusstyle.css] with https://web.archive.org/web/20110901120924id_/http://nouvelles-technologies.org/nouvellestyle.css[nouvellestyle.css]. Identical list rules down to the 3px padding and the comment “Always put at the begining of the css to eliminate the bullets”. The hover and active link styles immediately above it also match. http://cqcounter.com/whois/www/newsfocussite.net.html is slightly more visually complete.
+
+| <Hits without nearby IP hits>[?]
+| newsmatters.info
+| https://web.archive.org/web/20101206032845/http://newsmatters.info/[2010]
+| <JAR>
+| contents.jar
+| https://web.archive.org/web/20101206032845/http://newsmatters.info/[/]
+| Arabic
+|
+| news
+| أخبار المسائل. The page ends with a 250×175 `mayscript` applet, `matters.applet.Now`. Its only parameter is `cabbase`, pointing to `contents.cab`. Compare https://web.archive.org/web/20110208071937id_/http://newsworldsite.com/[newsworldsite.com] and https://web.archive.org/web/20110228235503id_/http://global-view-news.com/[global-view-news.com]. Same dimensions, same three-part class name with `applet` in the middle, same JAR and CAB basename within each pair. Likely <JAR password-only> like both of those, though we only have the embedding HTML. http://cqcounter.com/site/newsmatters.info.html shows it well.
 
 | <Hits without nearby IP hits>[?]
 | newsworldsite.com
@@ -1016,6 +1176,17 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | Iran
 | news
 |
+
+| <Hits without nearby IP hits>[?]
+| paronenews.com
+| https://web.archive.org/web/20110204130020/http://paronenews.com/[2011]
+|
+|
+| \https://dprhcp120.doteasy.com/~paronews/issues.html
+| English
+|
+| news
+| Compare https://web.archive.org/web/20110204130148id_/http://paronenews.com/style.css[style.css] with https://web.archive.org/web/20110207112047id_/http://rowleyworldpost.com/style.css[rowleyworldpost.com]. The first 109 lines differ only in the padding of list items on line 32, `0px` vs `3px`. The homepage also shares 18 external URLs with https://web.archive.org/web/20101229090542id_/http://globalcitizennews.net/[globalcitizennews.net], 11 consecutively. Login takes us to the same Doteasy server as goldenglowfootball.com. http://cqcounter.com/whois/www/paronenews.com.html shows better.
 
 | <Hits without nearby IP hits>[?]
 | pars-technews.com
@@ -1170,6 +1341,17 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 |
 | news
 | <Sliced images>. This one also looks ancient, one is reminded of planetagrande.com. 
+
+| <Hits without nearby IP hits>[?]
+| yttnews.com
+| https://web.archive.org/web/20110208210944/http://yttnews.com/[2011]
+| <CGI>
+| host.hostassured.com/yttnews/cgi-bin/today.cgi
+| https://web.archive.org/web/20110208210944/http://yttnews.com/[/]
+| English
+|
+| news
+| Yesterday, Today, and Tomorrow’s News. Copyright 2008. Subscriber Login points to the same HTTPS host and `today.cgi` filename as al-arabnews.net, under a different directory. Of 38 distinct external links, 34 also occur on https://web.archive.org/web/20110228235503id_/http://global-view-news.com/[global-view-news.com]. Thirteen run in the same order from The Korea Herald through USA Today.
 
 | 62.22.60.33
 | newsperk.com
@@ -1396,7 +1578,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110602073616/http://inside-vc.com/[2011]
 | <CGI>
 | www.inside-vc.com/cgi-bin/capital.cgi
-|
+| https://web.archive.org/web/20110602073616/http://inside-vc.com/[/]
 | English
 |
 | finance
@@ -1565,14 +1747,14 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | English
 |
 | langauge learning
-|
+| <Website with Website with significant updates>
 
 | 63.130.160.59
 | technologiewissen.com
 | https://web.archive.org/web/20100424051806/http://technologiewissen.com/index.html[2010]
 | <CGI>
 | tech.technologiewissen.com/cgi-bin/hardware.cgi
-|
+| https://web.archive.org/web/20100424051806/http://technologiewissen.com/index.html[/index.html]
 | German
 |
 | technology
@@ -1638,7 +1820,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110202124350/http://show-dustry.com/[2011]
 | <CGI>
 | secure.show-dustry.com/cgi-bin/login.cgi
-|
+| https://web.archive.org/web/20110202124350/http://show-dustry.com/[/]
 | English
 |
 | entertainment
@@ -1649,7 +1831,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20101101072007/http://www.mythriftytrip.com/[2010]
 | <CGI>
 | secure.mythriftytrip.com/cgi-bin/deals.cgi
-|
+| https://web.archive.org/web/20101101072007/http://www.mythriftytrip.com/[www.mythriftytrip.com/]
 | English
 |
 | travel
@@ -1704,7 +1886,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20101230170013/http://nutricion-saludable.net/[2010]
 | <CGI>
 | secure.nutricion-saludable.info/cgi-bin/healthy.cgi
-|
+| https://web.archive.org/web/20101230170013/http://nutricion-saludable.net/[/]
 | Spanish
 |
 | health
@@ -1715,7 +1897,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110210051131/http://appsandgadgets.com/[2011]
 | <CGI>
 | secured.appsandgadgets.com/cgi-bin/hitachi.cgi
-|
+| https://web.archive.org/web/20100824081842/http://www.appsandgadgets.com/nav.html[www.appsandgadgets.com/nav.html]
 | English
 |
 | technology
@@ -1726,7 +1908,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110202131810/http://itnl-xchange.com/[2011]
 | <CGI>
 | secure.itnl-xchange.com/cgi-bin/world.cgi
-|
+| https://web.archive.org/web/20110202131810/http://itnl-xchange.com/[/]
 |
 |
 | business
@@ -1752,7 +1934,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | English
 |
 | news
-| this has several archives from 2013, marked as Live Web Proxy Crawls and explained "mostly by the Save Page Now", so presumably by <counter intelligence> or amateurs
+| This has several archives from 2013, marked as "Live Web Proxy Crawls" and explained "mostly by someong clicking the Save Page Now", so presumably by <counter intelligence> or amateurs. <Website with significant updates>. 
 
 | 63.130.160.51
 | hai-pow.com
@@ -1873,14 +2055,14 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | English
 |
 | sports, golf
-|
+| <Website with significant updates>. 
 
 | 64.16.204.58
 | tech-topix.com
 | https://web.archive.org/web/20130620211952/http://tech-topix.com/[2013]
 | <CGI>
 | ssl.tech-topix.com/cgi-bin/tech.cgi
-|
+| https://web.archive.org/web/20130620211952/http://tech-topix.com/[/]
 | English
 |
 | tech
@@ -1924,7 +2106,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110129013701/http://globalnewsbulletin.com/[2013]
 | <CGI>
 | https://web.archive.org/web/20130927083400/https://secure.globalnewsbulletin.com/cgi-bin/index.cgi[secure.globalnewsbulletin.com/cgi-bin/index.cgi]
-|
+| https://web.archive.org/web/20110129013701/http://globalnewsbulletin.com/[/]
 | <English (language)>
 | Tunisia, <Afghanistan>, <Iran>, Egypt
 | news
@@ -2012,7 +2194,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20130501234310/http://altworldnews.com:80/[2013]
 | <CGI>
 | https://web.archive.org/web/20130723030849/https://secure.altworldnews.com/cgi-bin/desk.cgi[secure.altworldnews.com/cgi-bin/desk.cgi]
-|
+| https://web.archive.org/web/20130501234310/http://altworldnews.com/[/]
 | <English (language)>
 |
 | news
@@ -2155,18 +2337,18 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20040113025122/http://alljohnny.com/[2004]
 | <CGI>
 | secure.alljohnny.com/cgi-bin/memlog.cgi
-|
+| https://web.archive.org/web/20040113025122/http://alljohnny.com/[/]
 | English
 |
 | fansite
-| mega early hit from 2004 to 2005. Then a gap, then they redid the domain: https://web.archive.org/web/20110207134126/http://alljohnny.com/[2011]. Same authors given content similarities e.g. "Submit Your Favorite Carson Moment". Reusing the domain after all these years, the lack of OPSEC is just mind blowing! New website marked Copyright 2003. Part of <Oleg Shakirov's findings>. One of <the Reuters websites>. Search documented at: <Searching for Carson>. Carson is also featured, although less proeminently, at `webofcheer.com`. There must have been some massive Johnny Carson fan among the contractors a that time!
+| mega early hit from 2004 to 2005. Then a gap, then they redid the domain: https://web.archive.org/web/20110207134126/http://alljohnny.com/[2011]. Same authors given content similarities e.g. "Submit Your Favorite Carson Moment". Reusing the domain after all these years, the lack of OPSEC is just mind blowing! New website marked Copyright 2003. Part of <Oleg Shakirov's findings>. One of <the Reuters websites>. Search documented at: <Searching for Carson>. Carson is also featured, although less proeminently, at `webofcheer.com`. There must have been some massive Johnny Carson fan among the contractors a that time! <Website with significant updates>.
 
 | 65.218.91.17
 | international-smallbusiness.com
 | https://web.archive.org/web/20110202031627/http://international-smallbusiness.com/[2011]
 | <CGI>
 | ssl.international-smallbusiness.com/cgi-bin/starting.cgi
-|
+| https://web.archive.org/web/20110202031627/http://international-smallbusiness.com/[/]
 | English
 |
 | business
@@ -2177,7 +2359,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110202163201/http://thegraceofislam.com/[2011]
 | <CGI>
 | secure.thegraceofislam.com/cgi-bin/history.cgi
-|
+| https://web.archive.org/web/20110202163201/http://thegraceofislam.com/[/]
 | English
 |
 | religion, Islam
@@ -2243,7 +2425,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110128162039/http://attivitaestremi.com/[2011]
 | <CGI>
 | secure.attivitaestremi.com/cgi-bin/windsurfing.cgi
-|
+| https://web.archive.org/web/20110128162039/http://attivitaestremi.com/[/]
 | Italian
 |
 | sports
@@ -2265,7 +2447,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110208151258/http://hitthepavementnow.com/[2011]
 | <CGI>
 | secure.hitthepavementnow.com/cgi-bin/running.cgi
-|
+| https://web.archive.org/web/20110208151258/http://hitthepavementnow.com/[/]
 | English
 |
 | sports, running
@@ -2287,7 +2469,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110128170145/http://noticiascontinental.com/[2011]
 | <CGI>
 | secure.noticiascontinental.com/cgi-bin/bra.cgi
-|
+| https://web.archive.org/web/20110128170145/http://noticiascontinental.com/[/]
 | Spanish
 | South America
 | news
@@ -2331,7 +2513,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110207193330/http://havenofgamerz.com/[2011]
 | <CGI>
 | secure.havenofgamerz.com/cgi-bin/top.cgi
-|
+| https://web.archive.org/web/20110207193352/http://havenofgamerz.com/members_link.html[/members_link.html]
 | English
 |
 | gaming
@@ -2364,7 +2546,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20101229102258/http://absolutebearing.net/[2010]
 | <CGI>
 | https://web.archive.org/web/20130814080121/https://aboard.absolutebearing.net/cgi-bin/board.cgi[aboard.absolutebearing.net/cgi-bin/board.cgi]
-|
+| https://web.archive.org/web/20101229102258/http://absolutebearing.net/[/]
 | English
 |
 | travel, sports, boats
@@ -2496,7 +2678,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110207095057/http://dojo-temple.com/[2011]
 | <CGI>
 | https://web.archive.org/web/20130916040506/https://disciples.dojo-temple.com/cgi-bin/kama.cgi[disciples.dojo-temple.com/cgi-bin/kama.cgi]
-|
+| https://web.archive.org/web/20110207095057/http://dojo-temple.com/[/]
 | English
 |
 | sports, martial arts
@@ -2573,7 +2755,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110207154526/http://runakonews.com/[2011]
 | <CGI>
 | travel.runakonews.com/cgi-bin/health.cgi
-|
+| https://web.archive.org/web/20110207154526/http://runakonews.com/[/]
 | English
 | Africa
 | news
@@ -2859,7 +3041,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110202205659/http://beyondnetworknews.com/[2011]
 | <CGI>
 | https://web.archive.org/web/20130815064052/https://ssl.beyondnetworknews.com/cgi-bin/local.cgi[ssl.beyondnetworknews.com/cgi-bin/local.cgi]
-|
+| https://web.archive.org/web/20110202205659/http://beyondnetworknews.com/[/]
 | <English (language)>
 | Egypt
 | news
@@ -2892,7 +3074,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20101227002235/http://yourtripfinder.net/[2010]
 | <CGI>
 | secure.yourtripfinder.net/cgi-bin/world.cgi
-|
+| https://web.archive.org/web/20101227002235/http://yourtripfinder.net/[/]
 | <English (language)>
 |
 | travel
@@ -2903,7 +3085,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20111129013633/http://rollinsnetwork.com/[2011]
 | <CGI>
 | sslrollins.rollinsnetwork.com/cgi-bin/network.cgi
-|
+| https://web.archive.org/web/20111129013633/http://rollinsnetwork.com/[/]
 | English
 |
 | tech
@@ -2969,7 +3151,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110128095141/http://businessexchangetoday.com/[2011]
 | <CGI>
 | https://web.archive.org/web/20130904185542/https://www.businessexchangetoday.com/cgi-bin/business.cgi[www.businessexchangetoday.com/cgi-bin/business.cgi]
-|
+| https://web.archive.org/web/20110128095141/http://businessexchangetoday.com/[/]
 | English
 |
 | news, finance
@@ -2980,7 +3162,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110128210532/http://mensajeradenoticias.com/[2011]
 | <CGI>
 | secure.mensajeradenoticias.com/cgi-bin/noticias.cgi
-|
+| https://web.archive.org/web/20110128210532/http://mensajeradenoticias.com/[/]
 | Spanish
 |
 | news
@@ -3024,7 +3206,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20100516234310/http://metanewsdaily.com/[2010]
 | <CGI>
 | members.metanewsdaily.com/cgi-bin/ABC.cgi
-|
+| https://web.archive.org/web/20100516234310/http://metanewsdaily.com/[/]
 | English
 |
 | news
@@ -3079,7 +3261,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110210103603/http://sport-hunter.com/[2011]
 | <CGI>
 | https://web.archive.org/web/20120504172909/https://snare.sport-hunter.com/cgi-bin/hunter.cgi[snare.sport-hunter.com/cgi-bin/hunter.cgi]
-|
+| https://web.archive.org/web/20110210103603/http://sport-hunter.com/[/]
 | Persian
 |
 | sports
@@ -3178,7 +3360,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110202113116/http://ourworldview.com/[2011]
 | <CGI>
 | secure.ourworldview.com/cgi-bin/happiness.cgi
-|
+| https://web.archive.org/web/20110202113116/http://ourworldview.com/[/]
 | English
 |
 | news
@@ -3365,7 +3547,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20091229181141/http://www.mygadgettech.com/[2009]
 | <CGI>
 | secure.mygadgettech.com/cgi-bin/hurry.cgi
-|
+| https://web.archive.org/web/20091229181141/http://www.mygadgettech.com/[www.mygadgettech.com/]
 | Chinese
 |
 | tech
@@ -3398,7 +3580,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110128091410/http://sumerjaseahora.com/[2011]
 | <CGI>
 | buceo.sumerjaseahora.com/cgi-bin/oceano.cgi
-|
+| https://web.archive.org/web/20110128091410/http://sumerjaseahora.com/[/]
 | Spanish
 |
 | sports, SCUBA diving
@@ -3563,7 +3745,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20101216065827/http://www.unganadormundial.com/[2010]
 | <CGI>
 | ssl.unganadormundial.com/cgi-bin/login.cgi
-|
+| https://web.archive.org/web/20101216065827/http://www.unganadormundial.com/[www.unganadormundial.com/]
 | Spanish
 |
 | sports, fitness
@@ -3640,7 +3822,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110202183050/http://theinternationalgoal.com/[2011]
 | <CGI>
 | secure.theinternationalgoal.com/cgi-bin/history.cgi
-|
+| https://web.archive.org/web/20110202183050/http://theinternationalgoal.com/[/]
 | Spanish
 |
 | news
@@ -3926,7 +4108,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110107092233/http://wwiichronicles.net/[2011]
 | <CGI>
 | alliedforces.wwiichronicles.net/cgi-bin/honor.cgi
-|
+| https://web.archive.org/web/20110107092233/http://wwiichronicles.net/[/]
 | English
 |
 | history
@@ -4014,7 +4196,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110128095039/http://gdgtsource.com/[2011]
 | <CGI>
 | secure.gdgtsource.com/cgi-bin/hd.cgi
-|
+| https://web.archive.org/web/20110128095039/http://gdgtsource.com/[/]
 | English
 |
 | tech
@@ -4080,7 +4262,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20100925201848/http://www.round-trip-travel.com/[2010]
 | <CGI>
 | https://web.archive.org/web/20131024022438/https://trip.round-trip-travel.com/cgi-bin/hotels.cgi[trip.round-trip-travel.com/cgi-bin/hotels.cgi]
-|
+| https://web.archive.org/web/20100925201848/http://www.round-trip-travel.com/[www.round-trip-travel.com/]
 | English
 |
 | travel
@@ -4091,7 +4273,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110210072414/http://arabicnewsource.com/[2011]
 | <CGI>
 | ssl.arabicnewsource.com/cgi-bin/face.cgi
-|
+| https://web.archive.org/web/20110210072414/http://arabicnewsource.com/[/]
 | Arabic
 |
 | news
@@ -4135,7 +4317,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20101229104343/http://afghanpoetry.net/[2010]
 | <SWF>, <CGI>
 | https://web.archive.org/web/20111014012657/http://www.afghanpoetry.net/afghanpoetry.swf[www.afghanpoetry.net/afghanpoetry.swf], https://web.archive.org/web/20130725012830/https://poem.afghanpoetry.net/cgi-bin/poets.cgi[poem.afghanpoetry.net/cgi-bin/poets.cgi]
-| https://web.archive.org/web/20111014012605/http://www.afghanpoetry.net/iframe.html[www.afghanpoetry.net/iframe.html]
+| https://web.archive.org/web/20111014012605/http://www.afghanpoetry.net/iframe.html[www.afghanpoetry.net/iframe.html], https://web.archive.org/web/20101229104343/http://afghanpoetry.net/[/]
 | English
 | Afghanistan
 | poetry
@@ -4195,6 +4377,17 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 |
 | news
 | <Sliced images>.
+
+| 74.254.12.174
+| reliefline.info
+| https://web.archive.org/web/20090416064302/http://www.reliefline.info/[2009]
+|
+|
+| \http://www.reliefline.info/iframe.html
+| English
+|
+| humanitarian aid
+| <Sliced images>. The six menu buttons load pages in the `sitepages` iframe. A second iframe below `alerts_title.jpg` loads `iframe.html`. Apart from its width and height, the opening tag matches those on https://web.archive.org/web/20110106021052id_/http://dylandon.net/[dylandon.net], https://web.archive.org/web/20101229104343id_/http://afghanpoetry.net/[afghanpoetry.net], https://web.archive.org/web/20110624175332id_/http://autism-news.org/[autism-news.org] and https://web.archive.org/web/20091209022355id_/http://thefreshnews.com/[thefreshnews.com]. All four sites are in the same IP range. Their copies of `iframe.html` embed <SWF> files. We have no capture of the frame on reliefline.info. Archive very broken but http://cqcounter.com/whois/www/reliefline.info.html perfectly in style.
 
 | 74.254.12.176
 | pakcricketgrd.com
@@ -4267,7 +4460,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110202114501/http://fabu-foto.com/[2011]
 | <CGI>
 | secure.fabu-foto.com/cgi-bin/photos.cgi
-|
+| https://web.archive.org/web/20110202114501/http://fabu-foto.com/[/]
 | English
 |
 | <photography>
@@ -4575,7 +4768,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110209013705/http://photographyarecord.com/[2011]
 | <CGI>
 | ssl.photographyarecord.com/cgi-bin/front.cgi
-|
+| https://web.archive.org/web/20110209013705/http://photographyarecord.com/[/]
 | English
 |
 | <photography>
@@ -4586,7 +4779,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110207221841/http://breakingthewicket.com/[2011]
 | <CGI>
 | ssl.breakingthewicket.com/cgi-bin/cricket.cgi
-|
+| https://web.archive.org/web/20110207221841/http://breakingthewicket.com/[/]
 | English
 |
 | sports, cricket
@@ -4652,7 +4845,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110128170459/http://noticiassofisticadas.com/[2011]
 | <CGI>
 | secure.noticiassofisticadas.com/cgi-bin/login.cgi
-|
+| https://web.archive.org/web/20110128170459/http://noticiassofisticadas.com/[/]
 | Spanish
 |
 | news
@@ -4733,7 +4926,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | English
 |
 | music
-| The https://web.archive.org/web/20130620164252/http://reggaestreamofsounds.com/[June 2013 archive] is a parking page for DomainNameSales.com script and lists music searches such as "Buy Music" and "CDs". It shows as empty due to a missing external resource. https://dawhois.com/www/reggaestreamofsounds.com.html[] is visible, but no Bob Marley :-(
+| The https://web.archive.org/web/20130620164252/http://reggaestreamofsounds.com/[June 2013 archive] is a parking page for DomainNameSales.com script and lists music searches such as "Buy Music" and "CDs". It shows as empty due to a missing external resource. http://cqcounter.com/whois/www/reggaestreamofsounds.com.html[] is visible, but no Bob Marley :-(
 
 | 204.176.38.159
 | kairuafricanews.com
@@ -4795,7 +4988,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110207210053/http://economicnewsbuzz.com/[2011]
 | <CGI>
 | securessl.economicnewsbuzz.com/cgi-bin/economy.cgi
-|
+| https://web.archive.org/web/20110207210053/http://economicnewsbuzz.com/[/]
 | Korean
 |
 | finance
@@ -4806,7 +4999,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110209191424/http://spectranewsonline.com/[2011]
 | <CGI>
 | secure.spectranewsonline.com/cgi-bin/health.cgi
-|
+| https://web.archive.org/web/20110209191424/http://spectranewsonline.com/[/]
 | English
 |
 | news
@@ -4850,7 +5043,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110210072653/http://arabnewsatdawn.com/[2011]
 | <CGI>
 | secure.arabnewsatdawn.com/cgi-bin/economy.cgi
-|
+| https://web.archive.org/web/20110210072653/http://arabnewsatdawn.com/[/]
 | Arabic
 |
 | news
@@ -4872,7 +5065,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110207201400/http://ecobeatnews.com/[2011]
 | <CGI>
 | secure.ecobeatnews.com/cgi-bin/wind.cgi
-|
+| https://web.archive.org/web/20110207201400/http://ecobeatnews.com/[/]
 | English
 |
 | ecology
@@ -4916,7 +5109,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110208150050/http://rideonnow.com/[2011]
 | <CGI>
 | ride.rideonnow.com/cgi-bin/yamaha.cgi
-|
+| https://web.archive.org/web/20110208150050/http://rideonnow.com/[/]
 | English
 |
 | motorcycles
@@ -4927,7 +5120,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20130601124159/http://commercialspacedesign.com/[2013]
 | <CGI>
 | https://web.archive.org/web/20130908113902/https://secure.commercialspacedesign.com/cgi-bin/login.cgi[secure.commercialspacedesign.com/cgi-bin/login.cgi]
-|
+| https://web.archive.org/web/20130601124159/http://commercialspacedesign.com/[/]
 | Farsi
 |
 | architecture
@@ -4938,7 +5131,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110202113639/http://outdooractivesports.com/[2011]
 | <CGI>
 | secure.outdooractivesports.com/cgi-bin/hiking.cgi
-|
+| https://web.archive.org/web/20110202113639/http://outdooractivesports.com/[/]
 | Korean
 |
 | sports
@@ -5180,7 +5373,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110617150828/http://www.noticias-caracas.com/[2011]
 | <CGI>
 | secure.noticias-caracas.com/cgi-bin/internacional.cgi
-|
+| https://web.archive.org/web/20110617150828/http://www.noticias-caracas.com/[www.noticias-caracas.com/]
 | Spanish
 | Venezuela
 | news
@@ -5235,7 +5428,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20101030144531/http://www.al-rashidrealestate.com/[2010]
 | <CGI>
 | secure.al-rashidrealestate.com/cgi-bin/realestate.cgi
-|
+| https://web.archive.org/web/20101030144531/http://www.al-rashidrealestate.com/[www.al-rashidrealestate.com/]
 | Arabic
 | Egypt
 | real estate
@@ -5290,7 +5483,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20130704042538/http://nbanewsroundup.com/[2013]
 | <CGI>
 | members.nbanewsroundup.com/cgi-bin/subscriber.cgi
-|
+| https://web.archive.org/web/20130704042538/http://nbanewsroundup.com/[/]
 | English
 |
 | sports, basketball
@@ -5411,7 +5604,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110228051404/http://todaysengineering.com/[2011]
 | <CGI>
 | secure.todaysengineering.com/cgi-bin/engineer.cgi
-|
+| https://web.archive.org/web/20110228051404/http://todaysengineering.com/[/]
 | English
 |
 | engineering
@@ -5452,6 +5645,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
   * All nine RSS labels appear in the same order. City World News adds Reuters News. Even the stray tab at the end of the `Int'l Herald Tribune` line matches!
   * The second list has 13 external links. All 13 appear on City World News with the same URLs and link text in the same relative order.
   * The CNN logo https://web.archive.org/web/20110210031643/http://worldheadlinesnow.com/images/ads/103.jpg[images/ads/103.jpg] is byte-for-byte identical to https://web.archive.org/web/20110202205732/http://beyondnetworknews.com/images/103.jpg[images/103.jpg] on beyondnetworknews.com.
+  http://cqcounter.com/whois/www/worldheadlinesnow.com.html not found.
 
 | 208.254.39.140
 | moneytreeinternationalnews.com
@@ -5502,7 +5696,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20101230150750/http://musical-fortune.net/[2010]
 | <CGI>
 | backstage.musical-fortune.net/cgi-bin/backstage.cgi
-|
+| https://web.archive.org/web/20101230150750/http://musical-fortune.net/[/]
 | <English (language)>
 |
 | music
@@ -5524,7 +5718,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20100508150250/http://www.worldnewsandent.com/[2010]
 | <CGI>
 | https://web.archive.org/web/20131206164204/https://secure.worldnewsandent.com/cgi-bin/news.cgi[secure.worldnewsandent.com/cgi-bin/news.cgi]
-|
+| https://web.archive.org/web/20100508150250/http://www.worldnewsandent.com/[www.worldnewsandent.com/]
 | <Arabic>
 | Egypt
 | mews
@@ -5546,7 +5740,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20130517005958/http://riskandrewardnews.com/[2013]
 | <CGI>
 | secure.riskandrewardnews.com/cgi-bin/worldwide.cgi
-|
+| https://web.archive.org/web/20130517005958/http://riskandrewardnews.com/[/]
 | <English (language)>
 |
 | finance
@@ -5557,7 +5751,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110202132621/http://it-proonline.com/[2011]
 | <CGI>
 | members.it-proonline.com/cgi-bin/members.cgi
-|
+| https://web.archive.org/web/20110202132621/http://it-proonline.com/[/]
 | English
 |
 | tech
@@ -5579,7 +5773,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110208161107/http://driversinternationalgolf.com/[2011]
 | <CGI>
 | https://web.archive.org/web/20130901052827/https://secure.driversinternationalgolf.com/cgi-bin/drivers.cgi[secure.driversinternationalgolf.com/cgi-bin/drivers.cgi]
-|
+| https://web.archive.org/web/20110208161107/http://driversinternationalgolf.com/[/]
 | English
 |
 | sports, golf
@@ -5601,7 +5795,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110128181923/http://nowfreshfinances.com/[2011]
 | <CGI>
 | secure.nowfreshfinances.com/cgi-bin/finances.cgi
-|
+| https://web.archive.org/web/20110128181923/http://nowfreshfinances.com/[/]
 | English
 |
 | finance
@@ -6052,7 +6246,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20100517151612/http://minutosdenoticias.com/[2010]
 | <CGI>
 | foro.minutosdenoticias.com/cgi-bin/menu.cgi
-|
+| https://web.archive.org/web/20100517151612/http://minutosdenoticias.com/[/]
 | Spanish
 |
 | news
@@ -6085,7 +6279,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110208072235/http://newtechfrontier.com/[2010]
 | <CGI>
 | ssl.newtechfrontier.com/cgi-bin/tech.cgi
-|
+| https://web.archive.org/web/20110208072235/http://newtechfrontier.com/[/]
 | <English (language)>
 |
 | tech
@@ -6096,7 +6290,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110202212415/http://smart-travel-consultant.com/[2011]
 | <CGI>
 | clients.smart-travel-consultant.com/cgi-bin/clients.cgi
-|
+| https://web.archive.org/web/20110202212415/http://smart-travel-consultant.com/[/]
 | <Chinese (language)>
 |
 | travel
@@ -6151,7 +6345,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110207155424/http://topbillingsite.com/[2011]
 | <CGI>
 | secure.topbillingsite.com/cgi-bin/main.cgi
-|
+| https://web.archive.org/web/20110207155424/http://topbillingsite.com/[/]
 | <English (language)>
 |
 | films
@@ -6162,7 +6356,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110201150849/http://b2bworldglobal.com/[2011]
 | <CGI>
 | global.b2bworldglobal.com/cgi-bin/information.cgi
-|
+| https://web.archive.org/web/20110201150849/http://b2bworldglobal.com/[/]
 | English
 |
 | news
@@ -6393,11 +6587,22 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110106041020/http://fgnl.net/[2011]
 | <CGI>
 | https://web.archive.org/web/20130831231302/https://global.fgnl.net/cgi-bin/index.cgi[global.fgnl.net/cgi-bin/index.cgi]
-|
+| https://web.archive.org/web/20110106041020/http://fgnl.net/[/]
 | English
 | Iran
 | news
 | four letter domain! FGNL stands for "Farsi Global News Links" Marked copyright 2009.
+
+| 212.209.79.35
+| exciting-travel.net
+| https://web.archive.org/web/20110218234646/http://exciting-travel.net/[2011]
+| <SWF>
+| exciting-travel.swf
+| https://web.archive.org/web/20110219174929/http://exciting-travel.net/iframe.html[iframe.html]
+| English
+|
+| travel
+| The homepage embeds a 269×103 iframe. Compare the source of https://web.archive.org/web/20110219174929id_/http://exciting-travel.net/iframe.html[iframe.html] with https://web.archive.org/web/20110107045605id_/http://tee-shot.net/iframe.html[tee-shot.net]. Apart from line endings, the only differences are the movie name, dimensions and the servlet path in `FlashVars`, `gatewayUrl=servlet/Rotate` here and `gatewayUrl=servlet/game` on tee-shot.net. http://cqcounter.com/whois/www/exciting-travel.net.html not found.
 
 | 212.209.79.37
 | fitness-sources.com
@@ -6606,7 +6811,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | English
 |
 | news
-|
+| <Website with significant updates>. 
 
 | 212.209.90.75
 | prebitinvestment.com
@@ -6872,6 +7077,17 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | travel
 |
 
+| 216.93.248.194
+| world-news-source.com
+| https://web.archive.org/web/20110210043739/http://world-news-source.com/[2011]
+|
+|
+| \http://world-news-source.com/mornings.html
+| English
+|
+| news
+| <Feed2JS>. The https://web.archive.org/web/20110210043739id_/http://world-news-source.com/[homepage] links to `mornings.html` from https://web.archive.org/web/20110210043822/http://world-news-source.com/images/secure.jpg[secure.jpg] next to the Home and RSS buttons. The link title is `Login` and the image alt text is `login`. The last 31 lines of https://web.archive.org/web/20110210043757id_/http://world-news-source.com/style.css[style.css] match lines 363 to 393 of https://web.archive.org/web/20101229003530id_/http://athletepro.net/default.css[athletepro.net's default.css] byte for byte, including the comment `/* RSS FEED FORMAT */` and all four `.rssNewsFeed` rules. We have no capture of `mornings.html`. http://cqcounter.com/whois/www/world-news-source.com.html shows it well, distinctive style.
+
 | 216.104.38.114
 | wahidfutbol.com
 | https://web.archive.org/web/20110202203450/http://wahidfutbol.com/[2011]
@@ -7065,11 +7281,11 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20080907112020/http://www.cultura-digital.net/[2008]
 | <CGI>
 | digital.cultura-digital.net/cgi-bin/gadgets.cgi
-|
+| https://web.archive.org/web/20101229034928/http://cultura-digital.net/[/]
 | Spanish
 |
 | news
-| Marked copyright 2008. https://web.archive.org/web/20050326040602/http://www.cultura-digital.net/[Previously legit]. CGI moved from https://web.archive.org/web/20080907112020/http://www.cultura-digital.net/[`https://xcultura-digital.merchantquest.net/cgi-bin/gadgets.cgi` in 2008] to https://web.archive.org/web/20101229034928/http://cultura-digital.net/[`https://digital.cultura-digital.net/cgi-bin/gadgets.cgi` in 2010]. `merchantquest.net` was a shared HTTPS domain used by FutureQuest, a commercial web host, so a <leaked hosting link>.
+| Marked copyright 2008. https://web.archive.org/web/20050326040602/http://www.cultura-digital.net/[Legit in 2005]. CGI moved from https://web.archive.org/web/20080907112020/http://www.cultura-digital.net/[`https://xcultura-digital.merchantquest.net/cgi-bin/gadgets.cgi` in 2008] to https://web.archive.org/web/20101229034928/http://cultura-digital.net/[`https://digital.cultura-digital.net/cgi-bin/gadgets.cgi` in 2010]. `merchantquest.net` was a shared HTTPS domain used by FutureQuest, a commercial web host, so a <leaked hosting link>.
 
 | 216.105.98.140
 | uaeshoppingspree.com
@@ -7142,7 +7358,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110128212738/http://entreman.com/[2011]
 | <CGI>
 | secure.entreman.com/cgi-bin/login.cgi
-|
+| https://web.archive.org/web/20110128212738/http://entreman.com/[/]
 | Englsh
 |
 | business
@@ -7190,14 +7406,14 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | English
 |
 | sports, cricket
-| Also has archives from 2009, but they were a bit broken. The 2011 one is marked copyright 2011, so they actually bothered to updated that.
+| Also has archives from 2009, but they were a bit broken. The 2011 one is marked copyright 2011, so they actually bothered to updated that. <Website with significant updates>.
 
 | 216.105.98.156
 | familyhealthonline.net
 | https://web.archive.org/web/20110106035241/http://familyhealthonline.net/[2011]
 | <CGI>
 | https://web.archive.org/web/20130729093000/https://secure.familyhealthonline.net/cgi-bin/health.cgi[secure.familyhealthonline.net/cgi-bin/health.cgi]
-|
+| https://web.archive.org/web/20110106035241/http://familyhealthonline.net/[/]
 | English
 |
 | health
@@ -7208,7 +7424,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110207234244/http://bretzfield.com/[2011]
 | <CGI>
 | https://web.archive.org/web/20130729093000/https://secure.familyhealthonline.net/cgi-bin/health.cgi[secure.familyhealthonline.net/cgi-bin/health.cgi]
-|
+| https://web.archive.org/web/20110207234244/http://bretzfield.com/[/]
 | English
 |
 | health
@@ -7235,6 +7451,28 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 |
 | finance
 | Africa focus. Stock image source: https://www.istockphoto.com/photo/asian-helpdesk-support-operator-gm147050715-12052374 by imabase
+
+| 216.120.254.153
+| feasting-today.com
+| https://web.archive.org/web/20110202183514/http://feasting-today.com/[2011]
+| <CGI>
+| securehost99.hrwebservices.net/~feastin/cgi-bin/food.cgi
+| https://web.archive.org/web/20110202183514/http://feasting-today.com/[/]
+| English
+|
+| food
+| Compare the source with https://web.archive.org/web/20101228230643id_/http://abbozzo.net/[abbozzo.net]. The restaurant and art sites both have `ImageReady Slices (page2.psd)`, the same dimensions for the first twelve <sliced images> and a 195×100 `forum.jpg` in the same position. On Feasting Today a rectangle on `forum.jpg` leads to `food.cgi`. The ten one-pixel-high spacers at the bottom of both pages have widths of `9, 186, 55, 9, 131, 195, 32, 9, 144, 10` pixels in that order. See also itiswhatitisnews.com. http://cqcounter.com/whois/www/feasting-today.com.html shows well. What kind of bread is that?
+
+| 216.120.254.157
+| itiswhatitisnews.com
+| https://web.archive.org/web/20110202130938/http://itiswhatitisnews.com/[2011]
+| <CGI>
+| securehost99.hrwebservices.net/~itiswha/cgi-bin/stories.cgi
+| https://web.archive.org/web/20110202130938/http://itiswhatitisnews.com/[/]
+| English
+|
+| news
+| <Sliced images>. Compare the news menu with https://web.archive.org/web/20110201122747id_/http://purlicue-news.com/[purlicue-news.com]. Both link CBC to `newsfeed02.html` and use the same sequence of EuroNews, Google News, Reuters, BBC and CNN, targeting an iframe called `news`. Here the last navigation item, Members, leads to a separate account on the same HTTPS server as feasting-today.com four IPs away. http://cqcounter.com/whois/www/itiswhatitisnews.com.html shows well.
 
 | 219.90.61.105
 | victoriafamanews.com
@@ -7296,7 +7534,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20101028135047/http://classicalmusicboxonline.com/[2010]
 | <CGI>
 | cello.classicalmusicboxonline.com/cgi-bin/musicbox.cgi
-|
+| https://web.archive.org/web/20101028135047/http://classicalmusicboxonline.com/[/]
 | English
 |
 | music
@@ -7417,7 +7655,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110207112452/http://todosperuahora.com/[2011]
 | <CGI>
 | miembros.todosperuahora.com/cgi-bin/business.cgi
-|
+| https://web.archive.org/web/20110207112452/http://todosperuahora.com/[/]
 | <Spanish (language)>
 | Peru
 | news
@@ -7428,7 +7666,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110202020622/http://race26point2.com/[2011]
 | <CGI>
 | secure.race26point2.com/cgi-bin/foot.cgi
-|
+| https://web.archive.org/web/20110202020622/http://race26point2.com/[/]
 | English
 |
 | sports, running
@@ -7439,7 +7677,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20101226182928/http://theworld-news.net/[2010]
 | <CGI>
 | secure.theworld-news.net/cgi-bin/news.cgi
-|
+| https://web.archive.org/web/20101226182928/http://theworld-news.net/[/]
 | Urdu
 |
 | news
@@ -7483,7 +7721,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110207161832/http://freshtechonline.com/[2011]
 | <CGI>
 | secure.freshtechonline.com/cgi-bin/tech.cgi
-|
+| https://web.archive.org/web/20110207161832/http://freshtechonline.com/[/]
 | <English (language)>
 |
 | tech
@@ -7542,7 +7780,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | <English (language)>
 |
 | travel
-| nice design
+| nice design. Titles itself in a very enterprisey tone as "EuroWeb Express". Exists since https://web.archive.org/web/20040824090345/http://easytraveleurope.com/[August 2004], already titled "EuroWeb Express", with Copyright(c) 2003 and had a <Websites with significant updates>[significant upgrade] as least as of 2010. Its first archive is an epic https://web.archive.org/web/20040519092520id_/http://easytraveleurope.com/[test page from May 2004], the proximity with the first archive a few months later suggests that this test was made by the CIA and that the Copyright(c) 2003 was a lie.
 
 | 219.90.62.245
 | world-news-now.net
@@ -7560,7 +7798,7 @@ Comms link identifies the client file or server endpoint. Comms at lists pages t
 | https://web.archive.org/web/20110207202401/http://negativeaperture.com/[2011]
 | <CGI>
 | secure.negativeaperture.com/cgi-bin/canon.cgi
-|
+| https://web.archive.org/web/20110207202401/http://negativeaperture.com/[/]
 | <English (language)>
 |
 | <photography>
@@ -7607,25 +7845,49 @@ similarly re-inforcing the above theory.
 * `file:///\\Gambit\forex-tools\calculateur-de-points-pivots-forex`: Calculateur de points pivots Forex
 but it is unclear if this is an operational leak of if they just copy pasted it from somewhere else... Interesting though.
 
-= Leaked hosting link
+= Shared SSL
 {parent=Possible HTML information leaks}
 
-A certain number of the websites seem to leak hosting provider internals under login links. Some of those were fixed by the CIA at one some point. There seem to be two distinct categories:
-* website management links to be used by webmasters
-* <CGI> login links to be used by assets
+= Leaked hosting link
+{synonym}
 
-The https://web.archive.org/web/20100724024623/http://www.europeantravelcafe.com/[2010 archive of europeantravelcafe.com] has a "plan your trip" link links to a different domain: https://secure-cert.net/~etc/transport.html[]. This appears to have been a link to the system used by CIA operators to manage the website. Furthermore, the link then was later https://web.archive.org/web/20110201192245/http://europeantravelcafe.com/[removed from the 2011 version], so it was almost certainly a leak! "secure-cert.net" is obscure, the only other surviving online mention of it is https://www.leewillis.co.uk/wordpress-plugins/#comment-6513[] to
-http://secure-cert.net/~sayitint/products-page/bags-totes/duffel-bag/ We've grepped all the HTML downloaded as <HTML analysis> but no other links to it were found.
+Once upon a time, HTTPS wasn't so cheap and easy. And in particular, before a technology called Server Name Indication (SNI), you could only have one SSL per IP address. Insane restrictions such as these led to a common website pattern from this dark past:
+* you keep your main public website on your domain on HTTP
+* and you have a login-protected area on HTTPS on a domain controlled by your hosting provider
+
+Appparently you would be able to host your own custom <CGI> scripts in such domains. But they would have to be on some URL controlled by the provider.
+
+Some CIA <CGI> websites used this pattern, and the outcome is that it leaks the hosting provider and creates a bit of a <fingerprint>. Not the end of the world, but not great either. Some of the websites also seem to have moved out of this scheme to using their own domain entirely, presumably as the web got more mature and the option became more common.
+
+The pre-SNI Internet might be one explanation for the consecutive IP ranges. Separate IPs would have been needed to accomodate their own non-shared <CGI> SSL.
+
+Codex points out for example the following documentation page for H-Sphere as an example: https://vortechhosting.com/hsphere/user/hsphere_user_guide.pdf#page=180
+
+Here are some examples some of them cases of <comms upgrade>:
+* secure-cert.net: unknown provider, the only other surviving online mention of it is https://www.leewillis.co.uk/wordpress-plugins/#comment-6513[] to http://secure-cert.net/~sayitint/products-page/bags-totes/duffel-bag/[].
+  * europeantravelcafe.com
+    * https://web.archive.org/web/20100724024623/http://www.europeantravelcafe.com/[2010]: has a "plan your trip" link links to: https://secure-cert.net/~etc/transport.html[]
+    * https://web.archive.org/web/20110201192245/http://europeantravelcafe.com/[2011]: the link had been removed, and no other visible comms is present, which is a bit confusing
+* serversecured.net: unknown provider
+  * alljohnny.com
+    * https://web.archive.org/web/20040113025122/http://alljohnny.com/[2004-01-13] to https://web.archive.org/web/20041015115101/http://alljohnny.com/index.html[2004-10-15]: "submit your favorite Carlson moment" links to:`secure.alljohnny.com/cgi-bin/memlog.cgi`
+    * https://web.archive.org/web/20041214104416/http://alljohnny.com/[2004-12-14] to https://web.archive.org/web/20050328224840/http://www.alljohnny.com/index.html[2005-03-28]: `https://washington.serversecured.net/~alljohnn/cgi-bin/memlog.cgi`.
+    * https://web.archive.org/web/20110207134126/http://alljohnny.com/[2011-02-07]: `tonight.alljohnny.com:8443/submit.htm`
+* merchantquest.net: provided by FutureQuest, a commercial web host. The leading `x` was mandatory apparently.
+  * cultura-digital.net:
+    * https://web.archive.org/web/20080907112020/http://www.cultura-digital.net/[2008]: `https://xcultura-digital.merchantquest.net/cgi-bin/gadgets.cgi`
+    * https://web.archive.org/web/20101229034928/http://cultura-digital.net/[in 2010]: `https://digital.cultura-digital.net/cgi-bin/gadgets.cgi`
+  * https://web.archive.org/web/20110128205010/http://menewsweather.com/[menewsweather.com]: `https://xmenewsweather.merchantquest.net/breakingNews.html`
+  * newsandweathertoday.com: `https://xnewsandweathertoday.MerchantQuest.net/login.html`
+* https://web.archive.org/web/20110201024209/http://www.ixwebhosting.com/[ixwebhosting.com]: IX Web Hosting, a defunct host provider. Codex guesses that the `c7` e.g. in `c7.ixwebhosting.com` means Cluster 7, but could not find documentation for it.
+  * https://web.archive.org/web/20100416203320/http://ashoka-gemstones.com/[ashoka-gemstones.com]: `ashoka-gemstones.c7.ixwebhosting.com/cgi-bin/main.cgi`. Also simultaneously had a <JAR>, which is not present in the other later archives from later.
+  * gadget-world.info:
+    * https://web.archive.org/web/20080413033507/http://www.gadget-world.info/[2008 /]: `gadget-world.c4.ixwebhosting.com/cgi-bin/process.cgi`
+    • https://web.archive.org/web/20091205085134/http://gadget-world.info/gadgets.html[2009 /gadgets.html]: `host.hostassured.com/gadget-world.info/cgi-bin/house.cgi`. Gemini: "Hostassured.com, Inc., a now-inactive Florida corporation that provided web hosting and domain registration services."
 
 \Image[cia-2010-covert-communication-websites/screenshots/www.europeantravelcafe.com-arrow.jpg]
 {title=2010 <Wayback Machine> archive of https://web.archive.org/web/20100724024623/http://www.europeantravelcafe.com/[www.europeantravelcafe.com] with "plan your trip" highlighted by us}
 {source=https://web.archive.org/web/20100724024623/http://www.europeantravelcafe.com/}
-
-A similar thing happened to alljohnny.com Starting https://web.archive.org/web/20041215182457/http://alljohnny.com/index.html[December 2004] the "Submit your favorite carlson quote" was mind blowingly switched to point to https://web.archive.org/web/20050328224840/https://washington.serversecured.net/~alljohnn/cgi-bin/memlog.cgi[\https://washington.serversecured.net/~alljohnn/cgi-bin/memlog.cgi] thus likely leaking the control site URL. Beauty. It previously pointed to the more sensible: https://web.archive.org/web/20040901162621/https://secure.alljohnny.com/cgi-bin/memlog.cgi[]
-
-The https://web.archive.org/web/20100416203320/http://ashoka-gemstones.com/[2010 archive of ashoka-gemstones.com] alone contains a "Sign In" link to `ashoka-gemstones.c7.ixwebhosting.com/cgi-bin/main.cgi` in addition to the <JAR>, which is not present in the other later archives from later. There are no earlier archives from the home. This points towards a leaked hosting management link. IX Web Hosting was a hosting provider, Codex guesses c7 as meaning "cluster 7" though it could not confirm that from actual official documentation.
-
-`cultura-digital.net` https://web.archive.org/web/20050326040602/http://www.cultura-digital.net/[Previously legit]. CGI moved from https://web.archive.org/web/20080907112020/http://www.cultura-digital.net/[`https://xcultura-digital.merchantquest.net/cgi-bin/gadgets.cgi` in 2008] to https://web.archive.org/web/20101229034928/http://cultura-digital.net/[`https://digital.cultura-digital.net/cgi-bin/gadgets.cgi` in 2010]. `merchantquest.net` was a shared HTTPS domain used by FutureQuest, a commercial web host.
 
 = Website with contact details
 {parent=Possible HTML information leaks}
@@ -8130,6 +8392,50 @@ Multiple domains pointing to the same IP:
 * 219.90.62.240
   * cityworldnewsnow.com
   * cityandworldnews.com
+
+= Website with significant updates
+{parent=Results}
+
+= Websites with significant updates
+{synonym}
+
+This section is about websites which received significant updates to their content or design. In some cases this suggests that they were old websites which received updates to be more compatible with the current state of web design so as to blend in better with the rest of the web and reduce their <fingerprint>.
+
+See <comms upgrade>{full} for the specific case of updates to the <comms> in particular.
+
+* alljohnny.com. Had mild <comms upgrades> by updates in its <CGI> URL across its lifetime, including infamously `https://washington.serversecured.net/~alljohnn/cgi-bin/memlog.cgi` at one point.
+  * https://web.archive.org/web/20040113025122/http://alljohnny.com/[2004]
+  * https://web.archive.org/web/20110207134126/http://alljohnny.com/[2011]
+* easytraveleurope.com. The homepage went from a very minimal page with only two internal links to a travel directory covering individual European countries. Both versions embed `TravelApp.jar` at 100x20 pixels, but the applet class changed from `Cop.class` to `c.a`.
+  * https://web.archive.org/web/20040824090345/http://easytraveleurope.com/[2004]. Many missing assets unfortunately, and http://cqcounter.com/whois/www/easytraveleurope.com.html is from the new version already.
+  * https://web.archive.org/web/20100318060705/http://easytraveleurope.com/[2010]
+* everythingcricket.org. Underwent <comms upgrade>.
+  * https://web.archive.org/web/20091029093110/http://www.everythingcricket.org/[2009]
+  * https://web.archive.org/web/20110704090110/http://everythingcricket.org/[2011]
+* globalinvestmentnews.net. The old one felt arcane. Archived copies of `ginews.jar` from https://web.archive.org/web/20101229090847/http://globalinvestmentnews.net/ginews.jar[2010] and https://web.archive.org/web/20111018021808/http://globalinvestmentnews.net/ginews.jar[2011] are byte-for-byte identical.
+  * https://web.archive.org/web/20101229090625/http://globalinvestmentnews.net/[2010]
+  * https://web.archive.org/web/20111018021742/http://globalinvestmentnews.net/[2011]
+* globaltourist.net. At least three different designs. All three embed `speed.jar`, but the applet class and dimensions changed in the last version.
+  * https://web.archive.org/web/20031221163711/http://globaltourist.net/[2003]. `Pusher.class`, 183x235 pixels.
+  * https://web.archive.org/web/20090327035712/http://www.globaltourist.net/[2009]. `Pusher.class`, 183x235 pixels.
+  * https://web.archive.org/web/20101024140137/http://globaltourist.net/[2010]. `a.a`, 100x20 pixels. Now explicitly labelled "Your Bandwidth Travel Speed".
+* hienglish.net. Previously https://web.archive.org/web/20050203221605/http://www.hienglish.net/[a legitimate Korean website in 2005], so that gives us a lower bound on its age. The archived copies of `banner.jar` from https://web.archive.org/web/20101230040325/http://hienglish.net/banner.jar[2010] and https://web.archive.org/web/20111007215150/http://www.hienglish.net/banner.jar[2011] are byte-for-byte identical.
+  * https://web.archive.org/web/20101230040154/http://hienglish.net/[2010]
+  * https://web.archive.org/web/20111007185039/http://www.hienglish.net/[2011]
+* holein1news.com. The old design was so much cooler and wackier with its grass background! Massive style downgrade! The archived copies of `standings.jar` from https://web.archive.org/web/20110207142541/http://holein1news.com/standings.jar[2011] and https://web.archive.org/web/20130914081212/http://holein1news.com/standings.jar[2013] are byte-for-byte identical.
+  * https://web.archive.org/web/20110207142258/http://holein1news.com/[2011]
+  * https://web.archive.org/web/20130602190345/http://holein1news.com/[2013]
+* theglobalheadlines.com. Newer one is missing CSS so not very readable. http://cqcounter.com/whois/www/theglobalheadlines.com.html has "GLOBAL WEATHER" just like the https://web.archive.org/web/20130719234117/http://theglobalheadlines.com/[2013] the archive which makes it more visible. Both versions embed `anchorage.jar` with applet class `journal.news.regions.journalApplet` at 451x32 pixels.
+  * https://web.archive.org/web/20110202161004/http://theglobalheadlines.com/[2011]
+  * https://web.archive.org/web/20130719234117/http://theglobalheadlines.com/[2013]
+
+\Image[cia-2010-covert-communication-websites/screenshots/globalinvestmentnews.net-2010.jpg]
+{title=2010 <Wayback Machine> archive of https://web.archive.org/web/20101229090625/http://globalinvestmentnews.net/[globalinvestmentnews.net]}
+{description=An older style page as if from the early 2000s.}
+
+\Image[cia-2011-covert-communication-websites/screenshots/globalinvestmentnews.net-2011.jpg]
+{title=2011 <Wayback Machine> archive of https://web.archive.org/web/20101229090625/http://globalinvestmentnews.net/[globalinvestmentnews.net]}
+{description=This one had a much more modern and wide page style, much more in tune with the early 2010s.}
 
 = Methodology
 {parent=CIA 2010 covert communication websites}
@@ -8699,14 +9005,36 @@ Given our understanding that <JAR password-only and JS password-only don't have 
 
 24hoursprimenews.com. <JAR password-only>.
 * https://dnshistory.org/historical-dns-records/a/24hoursprimenews.com 2009-12-14 -> 2011-10-04 216.9.68.24. Mid virtual: https://viewdns.info/reverseip/?t=1&host=216.9.68.24 had a quick look but no hits:
-  * https://web.archive.org/web/20110208211446/http://mynews-togo.com/ invalid page. https://dawhois.com/www/mynews-togo.com.html same.
+  * https://web.archive.org/web/20110208211446/http://mynews-togo.com/ invalid page. http://cqcounter.com/whois/www/mynews-togo.com.html same.
   * https://web.archive.org/web/20110207202025/http://nefiexpo.com/
 * https://viewdns.info/iphistory/?domain=24hoursprimenews.com 216.9.68.24	United States	VONAGE-BUSINESS	2012-01-11. Tested.
 * https://securitytrails.com/domain/24hoursprimenews.com/history/a same
 
+al-arabnews.net. <CGI>.
+* 216.147.55.236. <Anonymous data source 1> keyword search. viewdns.info +-10 empty.
+* 68.178.232.100 	United States 	AS-26496-GO-DADDY-COM-LLC 	2012-10-08. Found with: https://viewdns.info/iphistory/?domain=al-arabnews.net[].
+
+al-newsarab.com. Unknown comms.
+* 97.74.223.9. <Anonymous data source 1> keyword search. viewdns.info: United States 	AS-26496-GO-DADDY-COM-LLC 	2011-07-02. viewdns.info +-10:
+  * 97.74.223.1
+    * hot925jewelry.com 	2013-06-30
+    * sexylingerier.com 	2012-06-29
+    * silvertopjewelry.com 	2012-06-29
+  * 97.74.223.12 oakleaftrappingsupplies.com 	2014-07-05
+  * 97.74.223.16 williscontractor.com 	2018-05-06
+  * 97.74.223.19 kslimestone.com 	2015-09-19
+* 209.62.105.19 	United States 	HOPONE-GLOBAL 	2011-07-27. https://viewdns.info/reverseip/?t=1&host=209.62.105.19 big virtual with 240k domains.
+
 beisbol-del-mundo.com. <JS password-only>. Found with <Anonymous data source 1> keyword search of the 2011-02-03 A records.
 * 216.147.72.253. Checked ten addresses on either side on <viewdns.info>.
   * 216.147.72.253. disasterpatches.com shared the same IP on 2012-04-13. We found no archives and http://cqcounter.com/whois/www/disasterpatches.com.html[CQ Counter] had no entry.
+
+branchesofnews.com. Unknown comms.
+* 69.161.138.166. <Anonymous data source 1> keyword search. 69.161.138.166 	United States 	IN2NET-NETWORK 	2013-03-02.
+* 50.63.202.60 	United States 	AS-26496-GO-DADDY-COM-LLC 	2013-03-23
+
+branwennews.com. <CGI>. Found with <Anonymous data source 1> keyword search of the 2011-02-03 A records.
+* 71.18.132.193.
 
 breakingafghannews.com. <JS password-only>. Found with <Anonymous data source 1> keyword search of the 2011-02-03 A records.
 * 69.161.146.88. No domains returned by <viewdns.info> within ten addresses on either side.
@@ -8753,7 +9081,7 @@ farsinewsreport.com. <JS password-only>. Found with <Anonymous data source 1> ke
 * 69.161.133.41. We recorded no results from <viewdns.info> within ten addresses on either side. We also noted two domains within that range, but didn't record which source they came from.
   * 69.161.133.44. https://web.archive.org/web/20110202023018/http://shiftingborderlines.com/[shiftingborderlines.com] appears to be about the https://www.amazon.co.uk/Shifting-Borderlines-Science-Fiction-Becoming/dp/1451565240[science fiction book of the same name].
   * 69.161.133.45. https://web.archive.org/web/20120701000000*/befamousshop.com[befamousshop.com]. No archives found.
-* 69.161.133.26. Further out, the 2011-02-03 A records show https://web.archive.org/web/20110207231420/http://clutchglobal.com/[clutchglobal.com]. Just a Doteasy parking page, also visible on https://dawhois.com/www/clutchglobal.com.html[DAWHOIS].
+* 69.161.133.26. Further out, the 2011-02-03 A records show https://web.archive.org/web/20110207231420/http://clutchglobal.com/[clutchglobal.com]. Just a Doteasy parking page, also visible on http://cqcounter.com/whois/www/clutchglobal.com.html[CQ Counter].
 
 firstnewssource.com. <JAR password-only>.
 * https://dnshistory.org/historical-dns-records/a/firstnewssource.com
@@ -8778,6 +9106,9 @@ global-view-news.com. <JAR password-only>.
   * 68.178.232.100	United States	AS-26496-GO-DADDY-COM-LLC	2012-01-11 virtual
   * 69.90.161.195	Canada	COGECO-PEER1	2011-09-08. Unknown. Tested viewdns.info range: 69.90.161.185 69.90.161.205. Some virtual misses. https://viewdns.info/reverseip/?t=1&host=69.90.161.195 medium virtual, canada.
 
+globalmotiononline.com. <CGI>. Found with <Anonymous data source 1> keyword search of the 2011-02-03 A records.
+* 76.163.230.97.
+
 globaltourist.net. <JAR bandwidth meter>.
 * https://dnshistory.org/historical-dns-records/a/ 2009-07-30 -> 2011-01-01 69.59.20.215 unknown. Tested viewdns.info range: 69.59.20.205 69.59.20.225. Virtuals.
 * https://viewdns.info/iphistory/?domain=globaltourist.net
@@ -8788,6 +9119,9 @@ globaltourist.net. <JAR bandwidth meter>.
   * 74.119.145.101	Frankfurt am Main - Germany	PERFORMIVE	2011-09-07. Tested viewdns.info range: 74.119.145.91 74.119.145.111. One virtual.
   * 69.59.20.215	United States	ATLRETAIL	2011-06-22. Tested https://viewdns.info/reverseip/?t=1&host=69.59.20.215
     * https://web.archive.org/web/20080521063605/http://piasawine.com/ index of
+
+goldenglowfootball.com. Unknown comms. Found with <Anonymous data source 1> keyword search of the 2011-02-03 A records.
+* 69.161.147.225.
 
 hassannews.net. <SWF>.
 * https://viewdns.info/iphistory/?domain=hassannews.net
@@ -8862,11 +9196,23 @@ iraniangoals.com. <JS password-only>.
   * similar status for everything else withing +-20. A couple of domains, no easy hits
 * https://securitytrails.com/domain/iraniangoals.com/history/a same from 2008-09-17
 
+javanews.info. <JS>. Found with <Anonymous data source 1> keyword search of the 2011-02-03 A records.
+* 69.161.150.219.
+
+menewsweather.com. Unknown comms. Found with <Anonymous data source 1> keyword search of the 2011-02-03 A records.
+* 69.5.0.113.
+
+mid-east-news.com. <JS>. Found with <Anonymous data source 1> keyword search of the 2011-02-03 A records.
+* 216.119.134.148.
+
 mideastgulfnews.com. <JS password-only>. Found with <Anonymous data source 1> keyword search of the 2011-02-03 A records.
 * 69.161.132.39. https://viewdns.info/iphistory/?domain=mideastgulfnews.com[ViewDNS IP history] agrees. Checked 69.161.132.29 - 69.161.132.49.
   * 69.161.132.31. angelinaconsignment.com, 2014-07-05.
   * 69.161.132.42. https://web.archive.org/web/20110202125126/http://sinticopp.com/[sinticopp.com], 2011-09-08. Redirects to https://web.archive.org/web/20110203034617/http://www.sinticopp.com/v2/[www.sinticopp.com/v2/]. Looks unrelated.
   * 69.161.132.49. https://web.archive.org/web/20101011092112/http://winonadrive.info/[winonadrive.info], 2013-10-02. A public school with contact details.
+
+midfield-football.com. Unknown comms. Found with <Anonymous data source 1> keyword search of the 2011-02-03 A records.
+* 76.162.160.219.
 
 my-weather-and-news.com. <JS password-only>. Found with <Anonymous data source 1> keyword search of the 2011-02-03 A records.
 * 74.52.238.25. Checked 74.52.238.15 - 74.52.238.35 on <viewdns.info>. No nearby hit.
@@ -8913,9 +9259,21 @@ news-latina.com. <JAR password-only>. <domainsbyproxy.com> 2007-12-17
   * 64.92.111.3	United States	MASSIVE-NETWORKS	2011-07-27 mdeium virtual https://viewdns.info/reverseip/?t=1&host=64.92.111.3
     * https://web.archive.org/web/20110211133905/http://tipsypotpole.com/ off
     * https://web.archive.org/web/20250000000000*/quantumhealing.com popular
-    * https://web.archive.org/web/20110202114353/http://outdoortradition.com/ redirecting. https://dawhois.com/www/outdoortradition.com.html not found.
+    * https://web.archive.org/web/20110202114353/http://outdoortradition.com/ redirecting. http://cqcounter.com/whois/www/outdoortradition.com.html not found.
     * https://web.archive.org/web/20250000000000*/gtinvestigations.com popular
     * https://web.archive.org/web/20250000000000*/dig-itmag.com big
+
+news-source-express.com. <CGI>. Found with <Anonymous data source 1> keyword search of the 2011-02-03 A records.
+* 12.191.248.16.
+
+newsandweathertoday.com. Unknown comms. Found with <Anonymous data source 1> keyword search of the 2011-02-03 A records.
+* 69.5.19.71.
+
+newsfocussite.net. <CGI>. Found with <Anonymous data source 1> keyword search of the 2011-02-03 A records.
+* 209.160.50.234.
+
+newsmatters.info. <JAR>. Found with <Anonymous data source 1> keyword search of the 2011-02-03 A records.
+* 216.117.135.47.
 
 newsworldsite.com. <JAR password-only>.
 * https://viewdns.info/iphistory/?domain=newsworldsite.com
@@ -8943,6 +9301,9 @@ outlooknewscast.com. <JAR password-only>.
 * https://viewdns.info/iphistory/?domain=outlooknewscast.com
   * 204.93.178.121	Chicago - United States	SERVERCENTRAL	2011-09-08. Tested viewdns.info range: 204.93.178.111 - 204.93.178.131. Skimmed through, nothing of great interest.
   * 74.53.159.130	United States	SOFTLAYER	2011-04-04. Tested.
+
+paronenews.com. Unknown comms. Found with <Anonymous data source 1> keyword search of the 2011-02-03 A records.
+* 69.161.147.6.
 
 pars-technews.com. <JAR password-only>.
 * https://dnshistory.org/historical-dns-records/a/pars-technews.com 2009-08-08 -> 2011-02-13 74.220.219.104 Tested viewdns.info range: 74.220.219.94 74.220.219.114. https://viewdns.info/reverseip/?t=1&host=74.220.219.104 medium virtual haven't bothered much.
@@ -9012,10 +9373,13 @@ todaysnewsreports.net. <JAR password-only>.
 wok-news.com. <JS password-only>. Found with <Anonymous data source 1> keyword search of the 2011-02-03 A records.
 * 206.217.192.118. Checked 206.217.192.108 - 206.217.192.128 on <viewdns.info>. We recorded no other domains in that range.
 
+yttnews.com. <CGI>. Found with <Anonymous data source 1> keyword search of the 2011-02-03 A records.
+* 64.176.252.128. Checked ten addresses on either side on <viewdns.info>. No other domains recorded in our notes. http://cqcounter.com/whois/www/yttnews.com.html[CQ Counter].
+
 = JAR password-only and JS password-only don't have nearby IP hits
 {parent=Hits without nearby IP hits}
 
-While inspecting new <keyword search> hits from <anonymous data source 1> almost all hits we found were <JS password-only> and they did not seem to have nearby IP hits, so we came to suspect that there was some correlation between <JS password-only> and that. Codex did the data crunching, and the correlation is striking, with the same also holding for <JAR password-only>. As of writing, within a range of ±50 IPs:
+Of the 13 sites we found by matching archived JavaScript after the <keyword search> on <anonymous data source 1>, 12 used <JS password-only>. None of those 12 seemed to have nearby IP hits. Codex did the data crunching, and the correlation is striking, with the same also holding for <JAR password-only>. As of writing, within a range of ±50 IPs:
 
 || Comms type
 || Total with IP
@@ -9049,10 +9413,58 @@ This link further increases the simliarity between <JAR password-only> and <JS p
 = Possible hits that are too broken to be sure
 {synonym}
 
-Likely hits possible but whose archives is too broken to be easily certain. If:
-* <Hits without nearby IP hits>[nearby IP hits]
-* proper reverse engineering of their comms if any, or any other page fingerprints
-were to ever be found, these would be considered hits.
+These are sites we have yet to count as hits. A nearby hit, a copy of the comms or a distinctive match in the HTML could change our minds.
+
+The following have <shared SSL>:
+* ixwebhosting:
+  * 76.163.202.53 dailygrindnews.com. https://web.archive.org/web/20110201112956/http://dailygrindnews.com/[2011]. A Sign In rectangle in the image map points to `dailygrindnews.c5.ixwebhosting.com/login.html`. The ImageReady project is called `banner.psd`. The image shared with cultura-digital.net is a Google logo.
+  * 76.162.214.16 gadget-world.info. https://web.archive.org/web/20080413033507/http://www.gadget-world.info/[2008]. The title `electronic_gadgets` matches the ImageReady project `electronic_gadgets.psd`. The Sign In image points to `gadget-world.c4.ixwebhosting.com/cgi-bin/process.cgi`. Compare the <leaked hosting link> on ashoka-gemstones.com. Both the rollover code and the host naming scheme could come from the tools the webmasters used. We lack a more specific match. Checked ten addresses either side on <viewdns.info>. No other domains recorded. http://cqcounter.com/whois/www/gadget-world.info.html[CQ Counter].
+  * 76.162.10.55 middleeastheadlines.com. https://web.archive.org/web/20110201132556/http://middleeastheadlines.com/[2011]. The Members rollover goes to `middleeastheadlines.c4.ixwebhosting.com/lunchtime.html`. The strongest similarities we found were the RSS iframe and the hosting provider.
+  * 76.162.245.209 newsworldintl.com. https://web.archive.org/web/20110208071937/http://newsworldintl.com/[2011]. The Forum image opens `newsworldintl.c4.ixwebhosting.com/login.html`. The ImageReady comments give the filename `internationallll.psd`. The name and the image rollover code have yet to lead us to a particular known template.
+* 69.161.146.218 eanews.net. https://web.archive.org/web/20101229051032/http://eanews.net/[2010]. The Войти (Log in) link points to `dprhcp119.doteasy.com/~eanews/time.php`. Compare https://web.archive.org/web/20101229051041id_/http://eanews.net/eur.js[eur.js] with `connectNavigation` on https://web.archive.org/web/20101030144531id_/http://www.al-rashidrealestate.com/[al-rashidrealestate.com] and `buildcontent` on https://web.archive.org/web/20130704042538id_/http://nbanewsroundup.com/[nbanewsroundup.com]. All three use jQuery to mark the selected tab, load the linked page into a panel and simulate a click on the initially selected tab. On eanews.net this code handles the country and news source menus. The login link is separate and we have no capture of `time.php`.
+* 208.56.65.182 globalnetnews.net. https://web.archive.org/web/20101230013516/http://globalnetnews.net/[2010]. Sign In points to `host.hostassured.com/globalnetnews/members.html`, the same host as yttnews.com and al-arabnews.net. Here the adjacent News Alerts link explicitly advertises registration. We have neither the matching `today.cgi` path nor the strong link directory overlap of the other two.
+* 65.36.204.87 news-break.net. https://web.archive.org/web/20101229185221/http://news-break.net/[2010]. The https://web.archive.org/web/20101229185336/http://news-break.net/images/headline_index.gif[Member Login graphic] points to `www111.safesecureweb.com/newsbreak/cgi-bin/ma.cgi`. <Sliced images> from `sports3.psd` and <Feed2JS>. The graphic itself promises access to local news and special features. We have no copy of the form and no distinctive match for the slices.
+* 64.22.68.110 inews-online.net. https://web.archive.org/web/20101230060502/http://inews-online.net/[2010]. <Sliced images>, <Feed2JS> and a Persian اعضاء (members) link. The https://web.archive.org/web/20090306233630id_/http://inews-online.net/[March 2009 homepage] uses `www.inews-online.net/cgi-bin/ino.cgi?doL`. The https://web.archive.org/web/20090306233608id_/http://inews-online.net/entertainment.html[entertainment page] captured 22 seconds earlier uses `secure25.securewebsession.com/inews-online.net/cgi-bin/ino.cgi?doL`. Both URLs refer to `ino.cgi` with the same query string. We have yet to tie the script or template to a known hit.
+* 76.163.144.19 thesportsreport-world.com. https://web.archive.org/web/20110208153851/http://thesportsreport-world.com/[2011]. Register opens https://web.archive.org/web/20090424090908id_/http://thesportsreport-world.com:80/reg.html[reg.html], which has two password fields and a Submit button but no `form` or `script` element. Login points to `thesportsreport-world.c5.hostexcellence.com/register.html`. Compare https://web.archive.org/web/20090423032829id_/http://thesportsreport-world.com:80/links.html[links.html in 2009] with https://web.archive.org/web/20121231232841id_/http://www.thesportsreport-world.com:80/links.php[links.php in 2012]. Only the two copies of the menu changed. The links switched from `.html` to `.php` and Login moved from `c5` to `c9`. We have no capture of either login page. The directory shares 11 URLs with https://web.archive.org/web/20131101081741id_/http://plugged-into-news.net/links_sports.html[plugged-into-news.net]. The descriptions of Sports Illustrated, Yahoo! Sports and The Sporting News match word for word. The links appear in a different order and both sites could have copied the descriptions from a public directory.
+
+The https://web.archive.org/web/20090616122116/http://www.ktsoccerworld.com/ktlogin.asp[KT Soccer World login] offers registration, password recovery and a Remember Me cookie. These features are consistent with the https://web.archive.org/web/20090404073646/http://www.ktsoccerworld.com/about.asp[football coaching business] described on the site.
+
+The 229-byte homepage of newsafg.com is a frameset. The main frame displays a Pashto news site. A second frame, 50 pixels high, loads a form from `?t=1` on newsafg.com. We found the same layout and form path on three other sites in the February 2011 archives:
+* 208.178.94.137 https://web.archive.org/web/20110208063031id_/http://newsafg.com/[newsafg.com] frames larawbar.com. The https://web.archive.org/web/20110208063122id_/http://newsafg.com/?t=1[bottom frame] labels its two fields News and Location.
+* 202.167.232.153 https://web.archive.org/web/20110202221413id_/http://thenewstop.com/[thenewstop.com] frames hewad.com/pashto/. The https://web.archive.org/web/20110202221435id_/http://thenewstop.com/?t=1[bottom frame] has no field labels and uses the title `BBC NEWS | News Front Page`. http://cqcounter.com/whois/www/thenewstop.com.html shows well.
+* 202.167.232.155 https://web.archive.org/web/20110209032915id_/http://southoceannews.com/[southoceannews.com] frames University World News. The https://web.archive.org/web/20110209032932id_/http://southoceannews.com/?t=1[top frame] labels its fields Promo Code and Location. http://cqcounter.com/whois/www/southoceannews.com.html not found
+* 195.81.177.86 https://web.archive.org/web/20110209193756id_/http://myskynews.com/[myskynews.com] frames explorerkenya.com. The https://web.archive.org/web/20110209193839id_/http://myskynews.com/?t=1[bottom frame] also uses the labels Promo Code and Location. http://cqcounter.com/whois/www/myskynews.com.html works.
+All four forms use the field names `promo` and `pos`. Each submits an HTTPS POST request to its own domain with a four-digit hexadecimal `cid` and `t=1` in the URL. The last three have byte-for-byte identical inline JavaScript that disables the submit button for a minute. The newsafg.com form calls the same functions but omits their definitions. These similarities suggest a shared implementation. We have not found this form on a known hit.
+
+Nearby addresses include 208.178.94.140 http://cqcounter.com/whois/www/pashtonewspromo.com.html[pashtonewspromo.com], 208.178.94.141 http://cqcounter.com/whois/www/newsyemeni.com.html[newsyemeni.com] and 208.178.94.153 newsworthyreports.com. The name pashtonewspromo.com contains the field name `promo`. We have no archived HTML for these three domains to check whether they used the same form.
+
+A few other groups stood out in the IP search.
+
+* 69.30.52.162 - 69.30.52.188. The 2011-02-03 A records place five domains containing “news” in this range. The CQ Counter pages for pak-technews.com and hangulscriptnews.com suggest a possible visual match. We have no contemporary HTML for any of the five to compare.
+  * 69.30.52.162 http://cqcounter.com/whois/www/pak-technews.com.html[pak-technews.com]
+  * 69.30.52.168 https://web.archive.org/web/20130715230358/http://yourspecialnews.net/[yourspecialnews.net]. The 2013 capture just says Welcome to the US Petabox.
+  * 69.30.52.171 http://cqcounter.com/whois/www/ursportsnews.com.html[ursportsnews.com]
+  * 69.30.52.177 http://cqcounter.com/whois/www/koreanlatestnews.com.html[koreanlatestnews.com]
+  * 69.30.52.186 http://cqcounter.com/whois/www/hangulscriptnews.com.html[hangulscriptnews.com]
+
+  Exploring the same range on <viewdns.info> gave us the following additional names. These records can be years later.
+  * 69.30.52.166 http://cqcounter.com/whois/www/wildhuntingnews.com.html[wildhuntingnews.com]
+  * 69.30.52.167 http://cqcounter.com/whois/www/toparabnewstoday.com.html[toparabnewstoday.com]
+  * 69.30.52.169 http://cqcounter.com/whois/www/global-headlinenews.com.html[global-headlinenews.com]
+  * 69.30.52.178 http://cqcounter.com/whois/www/eunewsandmore.com.html[eunewsandmore.com]
+  * 69.30.52.179 aaucinema.com
+  * 69.30.52.181 timely-reporting.com
+  * 69.30.52.184 e-remotestorage.com
+  * 69.30.52.186 boxing-tko.com on 2016-05-10
+  * 69.30.52.187 http://cqcounter.com/whois/www/latinamericantorch.com.html[latinamericantorch.com]
+  * 69.30.52.188 http://cqcounter.com/whois/www/ramarosworldfootball.com.html[ramarosworldfootball.com]
+* 209.242.232.135 https://web.archive.org/web/20110207214753/http://persiannewsportal.com/[persiannewsportal.com] and 209.242.232.139 https://web.archive.org/web/20110210131921/http://sports-news-update.com/[sports-news-update.com]. The February 2011 homepages just say “Under Construction...please excuse the mess while we get up and running!” and “New Site” respectively.
+* 207.36.90.149 - 207.36.90.151: three unrelated themes on consecutive addresses. No Wayback Machine nor <CQ Counter> archives, RIP.
+  * 207.36.90.149 graniteworldindustrial.net
+  * 207.36.90.150 globalcorefinances.net
+  * 207.36.90.151 worldwidereligiousnews.net
+
+Other possible hits from earlier searches follow.
 
 * 216.97.231.56 nouvelles-d-aujourdhuis.com. https://web.archive.org/web/20110128173431/http://nouvelles-d-aujourdhuis.com/[2011]. Stylistically perfect, but no nearby IP hits. <domainsbyproxy.com>. Maybe looking into HTML would help confirm:
   * <Feed2JS>
@@ -9067,7 +9479,7 @@ were to ever be found, these would be considered hits.
   Marked copyright 2006, so mega early.
 
 africainnews.com
-* no archives of the HTML. https://dawhois.com/www/africainnews.com.html somewhat in-style but unclear.
+* no archives of the HTML. http://cqcounter.com/whois/www/africainnews.com.html lists "Newsmine property for Africa news" which is off, this is a known "buy a bunch of domains" slop news provider.
 * https://web.archive.org/web/20110202135525/http://africainnews.com/africainnews.swf[SWF]. A reverse engineering of the SWF should be able to confirm.
 * https://web.archive.org/web/20111007194814/http://africainnews.com/robots.txt
 * https://dnshistory.org/historical-dns-records/a/africainnews.com
@@ -9092,7 +9504,7 @@ africainnews.com
   * 68.178.232.100	United States	AS-26496-GO-DADDY-COM-LLC	2011-10-09 virtual
   * 72.167.232.43	United States	GO-DADDY-COM-LLC	2011-09-08. Tested.
 
-globalsentinelsite.com. https://dawhois.com/www/globalsentinelsite.com.html empty. Copyright 2011 on top and 2008 on bottom. Unusually wide, has a few sections, but somewhat shallow. Copyright 2008. JAR https://web.archive.org/web/20110201094846/http://globalsentinelsite.com/steps.jar[JAR]. <Feed2JS>
+globalsentinelsite.com. http://cqcounter.com/whois/www/globalsentinelsite.com.html empty. Copyright 2011 on top and 2008 on bottom. Unusually wide, has a few sections, but somewhat shallow. Copyright 2008. JAR https://web.archive.org/web/20110201094846/http://globalsentinelsite.com/steps.jar[JAR]. <Feed2JS>
 * https://dnshistory.org/historical-dns-records/a/globalsentinelsite.com 2010-02-13 -> 2010-08-04 74.124.210.249 unknown
 * https://viewdns.info/iphistory/?domain=globalsentinelsite.com
   * 74.124.210.249	United States	INMOTION	2011-11-13 unknown https://viewdns.info/reverseip/?host=74.124.210.249&t=1 has 347 hits
@@ -9635,7 +10047,7 @@ todaysolar.com. This might just be legit, but keeping it around just in case.
 * 74.254.12.171: autism-news.org. Hit.
 * 74.254.12.172: thesportsguidebook.com. rdns source: <2013 DNS Census>. Only has archive of one subpage: https://web.archive.org/web/20091124114840/http://thesportsguidebook.com:80/swimming_clubs2.html[2009]. English. sports. http://cqcounter.com/whois/www/thesportsguidebook.com.html not found.
 * 74.254.12.173: thefreshnews.com. Hit.
-* 74.254.12.174: reliefline.info. https://web.archive.org/web/20090416064302/http://www.reliefline.info:80/ Archive too broken. http://cqcounter.com/whois/www/reliefline.info.html broken.
+* 74.254.12.174: reliefline.info. Hit. Source: <Anonymous data source 1>. http://cqcounter.com/whois/www/reliefline.info.html broken.
 * 74.254.12.176: pakcricketgrd.com. Hit.
 * 74.254.12.177: networkofnews.com. Hit.
 * 74.254.12.179: wineconnaisseur.net. Hit.
@@ -10031,6 +10443,7 @@ Other hits:
   * 212.209.79.34: 2008-09-01 - 2010-04-19.
   * 212.4.18.133: 2010-04-19 - 2019-06-19. Tested viewdns.info range: 212.4.18.122 - 212.4.18.148
   both under MCI Communications Services, Inc. d/b/a Verizon Business.
+* 212.209.79.35: exciting-travel.net. Hit. <Anonymous data source 1> gives this IP on 2011-02-03.
 * 212.209.79.37: fitness-sources.com. Hit.
 * 212.209.79.40: hydradraco.com. Hit.
 * 212.209.79.41: noticiasdelmundolatino.com. Hit.
@@ -10084,6 +10497,7 @@ Other hits:
   * politicalfilesonline.com. Source: <Anonymous data source 1>.
   * tech-geek-news.com. 2012-01-11
   * touringbosnia.com. Source: <Anonymous data source 1>.
+  * world-news-source.com. Source: <Anonymous data source 1>.
 * not hits:
   * coxsackielive.com 2012-06-29. No archives. http://cqcounter.com/whois/www/coxsackielive.com.html off.
   * datapakassociates.org 2012-04-27. No rachives. http://cqcounter.com/whois/www/datapakassociates.org.html off.
@@ -10148,6 +10562,15 @@ Other hits:
 * 216.105.98.157: delacorne.com. Hit.
 * 216.105.98.158: econfutures.com. Hit.
 * 216.105.98.161: kstcloud.com. No archives. http://cqcounter.com/whois/www/kstcloud.com.html not found
+
+216.120.254.153 feasting-today.com. Found with <Anonymous data source 1> keyword search. Checked 216.120.254.143 - 216.120.254.163 on <viewdns.info>. The two hits used shared hosting, so we would be wary of extrapolating from this pair to the whole range.
+* 216.120.254.146. saintgeorgesdragonorphanage.com, 2026-10-20.
+* 216.120.254.148. heisingerenterprises.com, 2026-10-20.
+* 216.120.254.149. coloradowebsolutions.com, 2026-10-20.
+* 216.120.254.153. feasting-today.com. Hit. http://cqcounter.com/whois/www/feasting-today.com.html[CQ Counter]. <Anonymous data source 1>.
+* 216.120.254.157. itiswhatitisnews.com. Hit. http://cqcounter.com/whois/www/itiswhatitisnews.com.html[CQ Counter]. Also found with <Anonymous data source 1> keyword search.
+* 216.120.254.158. tallgenesclothing.com, 2015-06-21.
+* 216.120.254.160. buckeyemaker.com and mutemusings.com, both 2026-10-20.
 
 219.90.61.123 journeystravelled.com. UUNET in Taiwan. Tested viewdns.info range: 219.90.61.100 - 219.90.61.133
 * 219.90.61.100: pressstory.com: "Under construction". https://web.archive.org/web/20110128124548/http://pressstory.com/. http://cqcounter.com/whois/www/pressstory.com.html same.
@@ -11619,6 +12042,10 @@ This reconstruction is only possible for <JAR comms> and <JS comms>. <SWF comms>
 
 Very light live patching of original client-side assets was needed to fix things such as their target domain to localhost and other minor corrections, but we believe that the reconstruction is realistic.
 
+\Image[cia-2010-covert-communication-websites/Reuters_Article_Reconstruction_Applet.jpg]
+{title=Screenshot of the applet of the <Reuters Article> reconstruction}
+{description=The website is iraniangoals.com}
+
 = Comms upgrade
 {parent=Communication mechanism}
 
@@ -11673,14 +12100,13 @@ At different points in time:
     * https://web.archive.org/web/20110226105223/http://basicdiagnostic.com/[2011-02-26]. The last homepage still embeds the applet and we also have a second capture of https://web.archive.org/web/20110226105236/http://basicdiagnostic.com/eye.jar[eye.jar].
 
 In the following cases it could have beeen just a comms path change with the comms unchanged as we can't be sure if comms mechanism themselve changed in any way:
-* alljohnny.com
-  * `secure.alljohnny.com/cgi-bin/memlog.cgi` (<CGI>, unarchived). From https://web.archive.org/web/20040113025122/http://alljohnny.com/[2004-01-13] to https://web.archive.org/web/20041015115101/http://alljohnny.com/index.html[2004-10-15] the submit button links to `https://secure.alljohnny.com/cgi-bin/memlog.cgi`. From https://web.archive.org/web/20041214104416/http://alljohnny.com/[2004-12-14] to https://web.archive.org/web/20050328224840/http://www.alljohnny.com/index.html[2005-03-28] the exact same button links to `https://washington.serversecured.net/~alljohnn/cgi-bin/memlog.cgi`.
-  * `tonight.alljohnny.com:8443/submit.htm` (<CGI>, unarchived). After a gap of almost six years the redesigned homepage on https://web.archive.org/web/20110207134126/http://alljohnny.com/[2011-02-07] links to `https://tonight.alljohnny.com:8443/submit.htm`. The `memlog.cgi` link is gone.
 * shadesofnews.com
   * https://web.archive.org/web/20110201184827/http://shadesofnews.com/sports.jar[sports.jar] (<JAR password-only>). The homepage references it from https://web.archive.org/web/20110201184753/http://shadesofnews.com/[2011-02-01] to https://web.archive.org/web/20130617163355/http://shadesofnews.com/[2013-06-17]. By https://web.archive.org/web/20131117174303/http://shadesofnews.com/sports.jar[2013-11-17] the JAR URL returned 404.
   * `sptgms213.jar` (unarchived). The https://web.archive.org/web/20131119073356/http://shadesofnews.com/index.php[2013-11-19]. Could have been the same JAR or not.
 
   Both versions however specify the exact same applet class `crime.Business`. Several other filenames on the website were also changed at the same time, e.g. `news.css` became `56Info-2.css` and `sports.php` became `SptGmas78.php`. So it is quite possible that they simply renamed the existing JAR as part of a general filename obfuscation effort.
+
+Cases where <CGI> URLs were modified to/from hosting provider controlled domains will be documented at: <Shared SSL>{full}
 
 The following websites seem to have gotten hacked and defaced at one point and hacker added <SEO> SPAM to them under a given subpath. In that subpath, the hacker kept the original page, but added a bunch of SPAM links to the bottom. The hacked pages reference the comms by relative path, possibly because the hacker's script didn't modify applet links properly as for other assets, leading to broken subpath / comms link which does not exist and showed up in our analysis of comms renames:
 * mideasttoday.net
@@ -11827,11 +12253,9 @@ Let's try another one for secure.altworldnews.com: https://search.censys.io/cert
 {parent=JAR reverse engineering}
 {title2=November 2026}
 
-This project was originally done before <Ciro Santilli> knew how to use <Codex> and before Codex was so incredibly strong. Codex 6 Astra High can now just disassemble, deobfuscate and datamine the fuck out of such binaries, so we asked it to. Unfortunately it couldn't really find anything mind blowing, but here are the results anyways.
+This project was originally done before <Ciro Santilli> knew how to use <Codex> and before Codex was so incredibly strong. Codex 6 Astra High can now just disassemble, deobfuscate and datamine the fuck out of such binaries, so we asked it to.
 
-The analysis scripts is: https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/jar.py[jar.py] and it should be pointed to a dump directory of the websites such as <CIA 2010 websites dump>. The analysis below was done as of commit b9eb31618c36421133e4875bc1cd7d7ac7763a32.
-
-These scripts produce TODO directories.
+The analysis scripts generated by Codex is: https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/jar.py[jar.py] and it should be pointed to a dump directory of the websites such as <CIA 2010 websites dump>.
 
 The JARs are obfuscated, and Codex believes that they have a strong match to the https://www.zelix.com/[Zelix KlassMaster] commercial obfuscator, and points to this analysis from 2006: https://www.exploit-db.com/docs/english/13132-cracking-string-encryption-in-java-obfuscated-bytecode.pdf[]. Zelix appears to have the exact same string obfucation mechanism <JAR reverse engineering by quat1024>[quat1024] had already previously manually discovered. It stores all string literals XOR'ed with 5 consecutive key bytes along:
 ``
@@ -12351,6 +12775,8 @@ Created-By: 1.5.0_12-b04 (Sun Microsystems Inc.)
 = Codex JavaScript reverse engineering
 {parent=JavaScript reverse engineering}
 
+The analysis scripts generated by Codex is: https://github.com/cirosantilli/media/blob/master/cia-2010-covert-communication-websites/js.py[js.py].
+
 = JS password-only
 {c}
 {parent=Codex JavaScript reverse engineering}
@@ -12811,7 +13237,7 @@ https://web.archive.org/web/20100513190714/http://latinamericanewsbeat.com/[2010
   * 184.168.221.34	United States	AS-26496-GO-DADDY-COM-LLC	2013-03-23
   * 74.91.172.195	United States	INTERNAP-BLOCK-4	2012-11-1
   * 76.162.90.179	United States	WINDSTREAM	2011-09-08. Explored 76.162.90.174 - 76.162.90.183. https://viewdns.info/reverseip/?host=76.162.90.179&t=1 Only has.
-    * fashionfr.net https://web.archive.org/web/20130716205929/http://fashionfr.net/  Welcome to the US Petabox https://dawhois.com/siteinfo/?query=fashionfr.net not found. Shame, sounds perfectly in style.
+    * fashionfr.net https://web.archive.org/web/20130716205929/http://fashionfr.net/  Welcome to the US Petabox http://cqcounter.com/whois/www/fashionfr.net.html not found. Shame, sounds perfectly in style.
 * https://securitytrails.com/domain/latinamericanewsbeat.com/history/a
   * 74.91.172.195 Unified Layer 2011-09-11 (14 years)	2011-11-02 (13 years)	2 months
   * 76.162.90.179 Amazon.com, Inc. 2008-09-01 (17 years)	2008-11-18 (16 years)	3 months
